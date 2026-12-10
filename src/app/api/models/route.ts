@@ -84,6 +84,27 @@ const TEXT_PRESETS: ModelInfo[] = [
   },
 ];
 
+const LIVE_PRESETS: ModelInfo[] = [
+  {
+    id: "gemini-transcribe-live-1",
+    name: "Gemini Transcribe Live 1",
+    description: "Real-time streaming speech-to-text model over the Gemini Live API.",
+    isRecommended: true,
+    category: "live",
+    speed: "fast",
+    provider: "gemini",
+  },
+  {
+    id: "gemini-transcribe-1",
+    name: "Gemini Transcribe 1",
+    description: "Dedicated speech-to-text transcription for pre-recorded audio files.",
+    isRecommended: true,
+    category: "transcribe",
+    speed: "fast",
+    provider: "gemini",
+  },
+];
+
 async function localModels(hasKey: boolean): Promise<{ tts: ModelInfo[]; text: ModelInfo[]; localStatus: NonNullable<ModelsResponse["localStatus"]> }> {
   const [ai, ttsCaps] = await Promise.all([
     discoverLocalAiServers().catch(() => null),
@@ -127,6 +148,7 @@ function curatedFallback(error?: string, local?: { tts: ModelInfo[]; text: Model
   return {
     ttsModels: [...(local?.tts ?? []), ...TTS_PRESETS],
     textModels: [...(local?.text ?? []), ...TEXT_PRESETS],
+    liveModels: LIVE_PRESETS,
     live: false,
     ...(error ? { error } : {}),
     ...(local ? { localStatus: local.localStatus } : {}),
@@ -303,6 +325,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       ttsModels: [...local.tts, ...mergeWithPresets(ttsLive, TTS_PRESETS, RECOMMENDED_TTS)],
       textModels: [...local.text, ...mergeWithPresets(textLive, TEXT_PRESETS, RECOMMENDED_TEXT)],
+      liveModels: LIVE_PRESETS,
       live: true,
       localStatus: local.localStatus,
     } satisfies ModelsResponse);

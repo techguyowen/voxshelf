@@ -148,7 +148,7 @@ export interface ModelInfo {
   name: string;
   description?: string;
   isRecommended?: boolean;
-  category: "tts" | "text" | "vision";
+  category: "tts" | "text" | "vision" | "live" | "transcribe";
   speed?: "fast" | "standard";
   provider?: "gemini" | "ollama" | "local-openai" | "builtin" | "local-tts";
   free?: boolean;
@@ -157,6 +157,7 @@ export interface ModelInfo {
 export interface ModelsResponse {
   ttsModels: ModelInfo[];
   textModels: ModelInfo[];
+  liveModels?: ModelInfo[];
   /** True when the lists came from a live `ai.models.list()` call. */
   live: boolean;
   /** Present when live discovery failed and curated defaults were returned. */

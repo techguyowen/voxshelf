@@ -220,6 +220,8 @@ export const api = {
     const res = await fetch("/api/ai/transcribe", { method: "POST", body: form });
     return parse<{ text: string }>(res);
   },
+  createLiveTranscribeToken: (opts?: { model?: string; languageCodes?: string[]; key?: string }) =>
+    send<{ token: string; model: string; apiVersion: string }>("/api/ai/transcribe-live", "POST", opts ?? {}),
   transcribeAndNote: async (formData: FormData) => {
     const res = await fetch("/api/audio/transcribe-note", {
       method: "POST",

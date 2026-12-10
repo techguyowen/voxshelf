@@ -472,3 +472,29 @@ describe("voxshelfLocalNlp", () => {
     assert.ok(cleanDict.includes("It works well."));
   });
 });
+
+describe("liveTranscribe", () => {
+  it("exposes gemini-transcribe-1 and gemini-transcribe-live-1 and downsamples 48kHz Float32 audio to 16kHz PCM16", async () => {
+    const { downsampleFloatToPcm16, LIVE_PCM_SAMPLE_RATE } = await import("../liveTranscribe");
+    const {
+      LIVE_TRANSCRIBE_MODEL,
+      TRANSCRIBE_MODEL,
+      liveTranscribeModels,
+      transcribeModels,
+    } = await import("../gemini");
+    assert.equal(TRANSCRIBE_MODEL, "gemini-transcribe-1");
+    assert.equal(transcribeModels()[0], "gemini-transcribe-1");
+    assert.equal(LIVE_TRANSCRIBE_MODEL, "gemini-transcribe-live-1");
+    assert.equal(liveTranscribeModels()[0], "gemini-transcribe-live-1");
+    assert.equal(LIVE_PCM_SAMPLE_RATE, 16000);
+
+    // 48000 samples @ 48kHz (1s) -> 16000 PCM16 samples = 32000 bytes
+    const input = new Float32Array(48000);
+    for (let i = 0; i < input.length; i++) input[i] = 0.5;
+    const pcm = downsampleFloatToPcm16(input, 48000, LIVE_PCM_SAMPLE_RATE);
+    assert.equal(pcm.byteLength, 32000);
+    const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    const firstSample = view.getInt16(0, true);
+    assert.ok(Math.abs(firstSample - Math.round(0.5 * 0x7fff)) <= 2);
+  });
+});

@@ -30,15 +30,18 @@ import {
   Volume2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, formatBytes } from "@/lib/client";
-import type { AudioNoteMode, ExtractResult, Feed, FeedItem, SourceType } from "@/lib/types";
+import { startLiveGeminiTranscription, type LiveTranscribeController } from "@/lib/liveTranscribe";
+import type { AudioNoteMode, ExtractResult, Feed, FeedItem, Folder, SourceType } from "@/lib/types";
 import { countWords } from "@/lib/text";
+import { useUI } from "./AppShell";
 import { Modal } from "./Modal";
+import { useToast } from "./Toast";
 
-type Tab = "upload" | "article" | "audio" | "rss" | "paste" | "scan";
+export type ImportTab = "upload" | "article" | "audio" | "rss" | "paste" | "scan";
 
-const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
+const TABS: { id: ImportTab; label: string; icon: React.ReactNode }[] = [
   { id: "upload", label: "Upload File", icon: <FileUp size={16} /> },
   { id: "article", label: "Web & Docs", icon: <Globe size={16} /> },
   { id: "audio", label: "Voice & Audio", icon: <Mic size={16} /> },
@@ -46,6 +49,15 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "paste", label: "Paste Text", icon: <ClipboardPaste size={16} /> },
   { id: "scan", label: "Scan / OCR", icon: <ScanLine size={16} /> },
 ];
+
+export function isImportTab(value: string): value is ImportTab {
+  return TABS.some((t) => t.id === value);
+}
+
+type SaveCallback = (
+  id: string,
+  opts?: { keepOpen?: boolean; title?: string },
+) => Promise<void> | void;
 
 const inputCls =
   "w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900";
@@ -68,27 +80,71 @@ function parseTags(raw: string): string[] {
     .slice(0, 20);
 }
 
+function ApiKeyHint({
+  hasKey,
+  onOpenSettings,
+}: {
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
+  if (hasKey !== false) return null;
+  return (
+    <button
+      type="button"
+      onClick={onOpenSettings}
+      className="inline-flex min-h-[36px] items-center text-xs font-medium text-amber-700 underline hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
+    >
+      Add API key in Settings →
+    </button>
+  );
+}
+
 /** Shared "review extraction then save" panel. */
 function ExtractPreview({
   result,
   sourceLabel,
   onSave,
   saving,
+  hasKey,
+  onOpenSettings,
 }: {
   result: ExtractResult;
   sourceLabel: string;
-  onSave: (title: string, tags: string[]) => void;
+  onSave: (title: string, text: string, tags: string[], keepOpen?: boolean) => void;
   saving: boolean;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
 }) {
   const [title, setTitle] = useState(result.title);
+  const [text, setText] = useState(result.text);
   const [tags, setTags] = useState("");
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanError, setCleanError] = useState<string | null>(null);
+
+  async function runCleanup() {
+    if (!text.trim()) return;
+    setCleaning(true);
+    setCleanError(null);
+    try {
+      const out = await api.cleanup(text);
+      setText(out.text);
+    } catch (e) {
+      setCleanError(e instanceof Error ? e.message : "AI cleanup failed.");
+    } finally {
+      setCleaning(false);
+    }
+  }
+
+  const finalTitle = title.trim() || result.title;
+  const parsedTags = parseTags(tags);
+
   return (
     <div className="space-y-3 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
         <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
           {sourceLabel}
         </span>
-        <span>{result.wordCount.toLocaleString()} words</span>
+        <span>{countWords(text).toLocaleString()} words</span>
         <span>·</span>
         <span>{result.sentenceCount.toLocaleString()} sentences</span>
         {result.pages ? (
@@ -107,29 +163,56 @@ function ExtractPreview({
       <input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        className={inputCls}
+        className={`${inputCls} min-h-[44px]`}
         placeholder="Document title"
         aria-label="Document title"
       />
-      <div className="max-h-48 overflow-y-auto rounded-lg bg-zinc-50 p-3 text-sm whitespace-pre-wrap dark:bg-zinc-900/60">
-        {result.text.slice(0, 4000)}
-        {result.text.length > 4000 && "\n\n…"}
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={8}
+        className={`${inputCls} whitespace-pre-wrap`}
+        aria-label="Extracted text"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void runCleanup()}
+          disabled={cleaning || !text.trim()}
+          className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+        >
+          {cleaning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+          AI cleanup
+        </button>
+        <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
       </div>
+      <ErrorBox message={cleanError} />
       <input
         value={tags}
         onChange={(e) => setTags(e.target.value)}
-        className={inputCls}
+        className={`${inputCls} min-h-[44px]`}
         placeholder="Tags (comma separated, optional)"
         aria-label="Tags"
       />
-      <button
-        onClick={() => onSave(title.trim() || result.title, parseTags(tags))}
-        disabled={saving}
-        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-      >
-        {saving && <Loader2 size={15} className="animate-spin" />}
-        Save to library & start reading
-      </button>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          onClick={() => onSave(finalTitle, text.trim(), parsedTags, false)}
+          disabled={saving || !text.trim()}
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+        >
+          {saving && <Loader2 size={15} className="animate-spin" />}
+          Save & start reading
+        </button>
+        <button
+          type="button"
+          onClick={() => onSave(finalTitle, text.trim(), parsedTags, true)}
+          disabled={saving || !text.trim()}
+          className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          Save & import another
+        </button>
+      </div>
     </div>
   );
 }
@@ -201,7 +284,17 @@ const AUDIO_NOTE_MODES: {
   },
 ];
 
-function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
+function AudioTab({
+  onSaved,
+  onDirtyChange,
+  hasKey,
+  onOpenSettings,
+}: {
+  onSaved: SaveCallback;
+  onDirtyChange: (dirty: boolean) => void;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
   const [subMode, setSubMode] = useState<"record" | "upload">("record");
   const [noteMode, setNoteMode] = useState<AudioNoteMode>("meeting");
   const [title, setTitle] = useState("");
@@ -214,6 +307,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
   const [interimText, setInterimText] = useState("");
   const [fullTranscript, setFullTranscript] = useState("");
+  const [liveEngineLabel, setLiveEngineLabel] = useState<"gemini-live" | "browser" | null>(null);
 
   // Upload file state
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -230,12 +324,28 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   const streamRef = useRef<MediaStream | null>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveTranscribeRef = useRef<LiveTranscribeController | null>(null);
   const recordingStateRef = useRef(recordingState);
   recordingStateRef.current = recordingState;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      void liveTranscribeRef.current?.stop();
+      liveTranscribeRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    onDirtyChange(
+      recordingState !== "idle" ||
+        uploadFile !== null ||
+        Boolean(fullTranscript.trim()),
+    );
+  }, [recordingState, uploadFile, fullTranscript, onDirtyChange]);
 
   const startVisualizer = (stream: MediaStream) => {
     try {
@@ -335,7 +445,16 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   };
 
+  const stopLiveSession = () => {
+    if (liveTranscribeRef.current) {
+      const ctrl = liveTranscribeRef.current;
+      liveTranscribeRef.current = null;
+      void ctrl.stop();
+    }
+  };
+
   const stopRecognition = () => {
+    stopLiveSession();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -392,7 +511,37 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
       }, 1000);
 
       startVisualizer(stream);
-      startRecognition();
+      setLiveEngineLabel(null);
+      if (hasKey) {
+        try {
+          const { token, model, apiVersion } = await api.createLiveTranscribeToken();
+          if (recordingStateRef.current !== "recording") return;
+          liveTranscribeRef.current = await startLiveGeminiTranscription(stream, {
+            token,
+            model,
+            apiVersion,
+            onInterim: (text) => setInterimText(text),
+            onFinal: (text) =>
+              setFullTranscript((prev) => (prev ? `${prev} ${text}` : text).trim()),
+            onStatus: (connected) => {
+              if (connected) setLiveEngineLabel("gemini-live");
+            },
+            onError: () => {
+              stopLiveSession();
+              if (recordingStateRef.current === "recording" && !recognitionRef.current) {
+                setLiveEngineLabel("browser");
+                startRecognition();
+              }
+            },
+          });
+        } catch {
+          setLiveEngineLabel("browser");
+          startRecognition();
+        }
+      } else {
+        setLiveEngineLabel("browser");
+        startRecognition();
+      }
     } catch (err) {
       setError(
         err instanceof Error && err.name === "NotAllowedError"
@@ -406,6 +555,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   function pauseRecording() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
       mediaRecorderRef.current.pause();
+      liveTranscribeRef.current?.pause();
       setRecordingState("paused");
       if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
     }
@@ -414,6 +564,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   function resumeRecording() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === "paused") {
       mediaRecorderRef.current.resume();
+      liveTranscribeRef.current?.resume();
       setRecordingState("recording");
       timerIntervalRef.current = setInterval(() => {
         setRecordSeconds((s) => s + 1);
@@ -422,6 +573,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   }
 
   function stopRecording() {
+    stopLiveSession();
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
@@ -448,7 +600,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   }
 
-  async function handleSubmit() {
+  async function handleSubmit(keepOpen = false) {
     const audioTarget = subMode === "record" ? recordedBlob : uploadFile;
     if (!audioTarget) {
       setError(subMode === "record" ? "Record some audio first." : "Select an audio file first.");
@@ -461,7 +613,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
     setStatusMessage(
       hasLiveTranscript
         ? (noteMode === "transcript-only" ? "Saving live recording..." : "Extracting structured notes from live transcript...")
-        : "Uploading audio and transcribing with Gemini 3.5..."
+        : "Uploading audio and transcribing with Gemini..."
     );
 
     try {
@@ -487,7 +639,10 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
       const res = await api.transcribeAndNote(form);
 
       if (res.document?.id) {
-        onSaved(res.document.id);
+        await onSaved(res.document.id, {
+          keepOpen,
+          title: res.document.title || title.trim() || undefined,
+        });
       } else {
         throw new Error("Document was not created.");
       }
@@ -498,19 +653,20 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   }
 
-  async function handleSaveDirectTranscript() {
+  async function handleSaveDirectTranscript(keepOpen = false) {
     if (!fullTranscript.trim()) return;
     setBusy(true);
     setError(null);
     setStatusMessage("Saving document to library...");
     try {
+      const docTitle = title.trim() || `Live Recording (${formatTimer(recordSeconds)})`;
       const doc = await api.createDocument({
-        title: title.trim() || `Live Recording (${formatTimer(recordSeconds)})`,
+        title: docTitle,
         text: fullTranscript.trim(),
         tags: parseTags(tags),
         sourceType: "dictation",
       });
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen, title: doc.title });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save transcript.");
       setBusy(false);
@@ -620,7 +776,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
                 Click to Start Recording
               </h3>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Speak naturally. Audio is recorded live and transcribed with Gemini 3.5.
+                Speak naturally. Audio is recorded live and transcribed with Gemini.
               </p>
             </div>
           )}
@@ -684,7 +840,10 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
               {interimText && (
                 <div className="rounded-lg bg-zinc-50 p-2.5 text-xs text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-300">
                   <div className="mb-0.5 flex items-center gap-1 font-semibold text-[10px] text-emerald-600 dark:text-emerald-400">
-                    <Radio size={11} className="animate-pulse" /> Live Speech Preview
+                    <Radio size={11} className="animate-pulse" />
+                    {liveEngineLabel === "gemini-live"
+                      ? "Gemini Live (gemini-transcribe-live-1)"
+                      : "Live Speech Preview"}
                   </div>
                   <p className="italic">“{interimText}”</p>
                 </div>
@@ -744,7 +903,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
                   value={fullTranscript}
                   onChange={(e) => setFullTranscript(e.target.value)}
                   rows={3}
-                  placeholder="No speech recognized live. Gemini 3.5 will transcribe the recorded audio when submitted."
+                  placeholder="No speech recognized live. Gemini will transcribe the recorded audio when submitted."
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50/80 p-2.5 text-xs text-zinc-800 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200"
                 />
               </div>
@@ -753,25 +912,7 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
         </div>
       ) : (
         /* Upload Recording Submode */
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            const file = e.dataTransfer.files?.[0];
-            if (file) handleFileSelected(file);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          className={`cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${
-            dragOver
-              ? "border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20"
-              : "border-zinc-300 hover:border-zinc-400 dark:border-zinc-700 dark:hover:border-zinc-600"
-          }`}
-        >
+        <div>
           <input
             ref={fileInputRef}
             type="file"
@@ -782,32 +923,52 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
               if (file) handleFileSelected(file);
             }}
           />
-
-          {uploadFile ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-center gap-2 text-emerald-600 dark:text-emerald-400">
-                <FileAudio size={24} />
-                <span className="font-semibold text-sm">{uploadFile.name}</span>
-                <span className="text-xs text-zinc-400">
-                  ({formatBytes(uploadFile.size)})
-                </span>
-              </div>
-              {uploadAudioUrl && (
-                <div onClick={(e) => e.stopPropagation()} className="pt-2">
-                  <audio controls src={uploadAudioUrl} className="mx-auto h-9 w-full max-w-md" />
+          <button
+            type="button"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) handleFileSelected(file);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            className={`w-full cursor-pointer rounded-xl border-2 border-dashed p-6 text-center transition ${
+              dragOver
+                ? "border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20"
+                : "border-zinc-300 hover:border-zinc-400 dark:border-zinc-700 dark:hover:border-zinc-600"
+            }`}
+          >
+            {uploadFile ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-center gap-2 text-emerald-600 dark:text-emerald-400">
+                  <FileAudio size={24} />
+                  <span className="font-semibold text-sm">{uploadFile.name}</span>
+                  <span className="text-xs text-zinc-400">
+                    ({formatBytes(uploadFile.size)})
+                  </span>
                 </div>
-              )}
-              <p className="text-[11px] text-zinc-500">Click or drop another file to change</p>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <FileAudio size={32} className="mx-auto text-zinc-400" />
-              <p className="font-medium text-xs text-zinc-700 dark:text-zinc-300">
-                Drag and drop audio file, or click to browse
-              </p>
-              <p className="text-[11px] text-zinc-400">
-                Supports MP3, WAV, M4A, AAC, FLAC, OGG, WebM
-              </p>
+                <p className="text-[11px] text-zinc-500">Click or drop another file to change</p>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <FileAudio size={32} className="mx-auto text-zinc-400" />
+                <p className="font-medium text-xs text-zinc-700 dark:text-zinc-300">
+                  Drag and drop audio file, or click to browse
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  Supports MP3, WAV, M4A, AAC, FLAC, OGG, WebM
+                </p>
+              </div>
+            )}
+          </button>
+          {uploadFile && uploadAudioUrl && (
+            <div className="pt-2">
+              <audio controls src={uploadAudioUrl} className="mx-auto h-9 w-full max-w-md" />
             </div>
           )}
         </div>
@@ -835,34 +996,45 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
 
       {/* Action Buttons */}
       <div className="space-y-2">
-        <button
-          type="button"
-          onClick={handleSubmit}
-          disabled={busy || (subMode === "record" ? !recordedBlob : !uploadFile)}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-        >
-          {busy ? (
-            <>
-              <Loader2 size={16} className="animate-spin" />
-              <span>{statusMessage || "Transcribing with Gemini 3.5 Transcribe & extracting notes..."}</span>
-            </>
-          ) : (
-            <>
-              <Sparkles size={16} />
-              <span>✨ Transcribe & Generate AI Notes</span>
-            </>
-          )}
-        </button>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <button
+            type="button"
+            onClick={() => void handleSubmit(false)}
+            disabled={busy || (subMode === "record" ? !recordedBlob : !uploadFile)}
+            className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            {busy ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>{statusMessage || "Transcribing with Gemini & extracting notes..."}</span>
+              </>
+            ) : (
+              <>
+                <Sparkles size={16} />
+                <span>Transcribe & Generate AI Notes</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSubmit(true)}
+            disabled={busy || (subMode === "record" ? !recordedBlob : !uploadFile)}
+            className="flex min-h-[44px] items-center justify-center rounded-xl border border-zinc-300 px-4 py-3 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            Save & import another
+          </button>
+        </div>
+        <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
 
         {subMode === "record" && recordingState === "recorded" && fullTranscript.trim() && (
           <button
             type="button"
-            onClick={handleSaveDirectTranscript}
+            onClick={() => void handleSaveDirectTranscript(false)}
             disabled={busy}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-300 bg-white py-2.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-300 bg-white py-2.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <FileText size={14} />
-            <span>📝 Save Live Transcript Directly</span>
+            <span>Save Live Transcript Directly</span>
           </button>
         )}
       </div>
@@ -870,7 +1042,19 @@ function AudioTab({ onSaved }: { onSaved: (id: string) => void }) {
   );
 }
 
-function UploadTab({ onSaved }: { onSaved: (id: string) => void }) {
+function UploadTab({
+  onSaved,
+  initialFile,
+  onDirtyChange,
+  hasKey,
+  onOpenSettings,
+}: {
+  onSaved: SaveCallback;
+  initialFile?: File | null;
+  onDirtyChange: (dirty: boolean) => void;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
   const [result, setResult] = useState<ExtractResult | null>(null);
   const [fileName, setFileName] = useState("");
   const [cleanup, setCleanup] = useState(false);
@@ -879,36 +1063,56 @@ function UploadTab({ onSaved }: { onSaved: (id: string) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const autoHandledRef = useRef<File | null>(null);
 
-  async function handleFile(file: File) {
-    setBusy(true);
-    setError(null);
-    setResult(null);
-    setFileName(file.name);
-    try {
-      const out = await api.extractFile(file, { cleanup });
-      setResult(out);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Extraction failed.");
-    } finally {
-      setBusy(false);
+  const handleFile = useCallback(
+    async (file: File) => {
+      setBusy(true);
+      setError(null);
+      setResult(null);
+      setFileName(file.name);
+      try {
+        const out = await api.extractFile(file, { cleanup });
+        setResult(out);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Extraction failed.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cleanup],
+  );
+
+  useEffect(() => {
+    onDirtyChange(result !== null || busy);
+  }, [result, busy, onDirtyChange]);
+
+  useEffect(() => {
+    if (initialFile && autoHandledRef.current !== initialFile) {
+      autoHandledRef.current = initialFile;
+      void handleFile(initialFile);
     }
-  }
+  }, [initialFile, handleFile]);
 
-  async function save(title: string, tags: string[]) {
+  async function save(
+    title: string,
+    text: string,
+    tags: string[],
+    keepOpen = false,
+  ) {
     if (!result) return;
     setSaving(true);
     setError(null);
     try {
       const doc = await api.createDocument({
         title,
-        text: result.text,
+        text,
         sourceType: result.sourceType,
         sourceUrl: result.sourceUrl,
         author: result.author,
         tags,
       });
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen, title: doc.title });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save document.");
       setSaving(false);
@@ -917,32 +1121,7 @@ function UploadTab({ onSaved }: { onSaved: (id: string) => void }) {
 
   return (
     <div className="space-y-3">
-      <div
-        onClick={() => inputRef.current?.click()}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragOver(true);
-        }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          const f = e.dataTransfer.files?.[0];
-          if (f) void handleFile(f);
-        }}
-        className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
-          dragOver
-            ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30"
-            : "border-zinc-300 hover:border-emerald-500 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
-        }`}
-      >
-        <FileUp size={28} className="text-zinc-400" />
-        <p className="text-sm font-medium">
-          {busy ? `Extracting ${fileName}…` : "Drop a file here or click to browse"}
-        </p>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">
-          PDF · EPUB · DOCX · TXT · MD · Images
-        </p>
+      <div>
         <input
           ref={inputRef}
           type="file"
@@ -954,16 +1133,47 @@ function UploadTab({ onSaved }: { onSaved: (id: string) => void }) {
             e.target.value = "";
           }}
         />
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) void handleFile(f);
+          }}
+          className={`flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors ${
+            dragOver
+              ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30"
+              : "border-zinc-300 hover:border-emerald-500 hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+          }`}
+        >
+          <FileUp size={28} className="text-zinc-400" />
+          <span className="text-sm font-medium">
+            {busy ? `Extracting ${fileName}…` : "Drop a file here or click to browse"}
+          </span>
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            PDF · EPUB · DOCX · TXT · MD · Images
+          </span>
+        </button>
       </div>
-      <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
-        <input
-          type="checkbox"
-          checked={cleanup}
-          onChange={(e) => setCleanup(e.target.checked)}
-          className="h-4 w-4 accent-emerald-600"
-        />
-        AI cleanup (fix extraction artifacts — works offline or with AI)
-      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+          <input
+            type="checkbox"
+            checked={cleanup}
+            onChange={(e) => setCleanup(e.target.checked)}
+            className="h-4 w-4 accent-emerald-600"
+          />
+          AI cleanup (fix extraction artifacts — works offline or with AI)
+        </label>
+        <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
+      </div>
       {busy && (
         <div className="flex items-center justify-center gap-2 py-4 text-sm text-zinc-500">
           <Loader2 className="animate-spin" size={18} /> Extracting text…
@@ -976,13 +1186,25 @@ function UploadTab({ onSaved }: { onSaved: (id: string) => void }) {
           sourceLabel={fileName || "File"}
           onSave={save}
           saving={saving}
+          hasKey={hasKey}
+          onOpenSettings={onOpenSettings}
         />
       )}
     </div>
   );
 }
 
-function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
+function ScanTab({
+  onSaved,
+  onDirtyChange,
+  hasKey,
+  onOpenSettings,
+}: {
+  onSaved: SaveCallback;
+  onDirtyChange: (dirty: boolean) => void;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
   const [preview, setPreview] = useState<string | null>(null);
   const [mode, setMode] = useState("auto");
   const [cleanup, setCleanup] = useState(true);
@@ -993,12 +1215,32 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
+  const [tags, setTags] = useState("");
   const [fromCamera, setFromCamera] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    onDirtyChange(Boolean(text.trim()) || busy);
+  }, [text, busy, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   async function handleFile(file: File, camera: boolean) {
-    setPreview(URL.createObjectURL(file));
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+    const nextUrl = URL.createObjectURL(file);
+    previewUrlRef.current = nextUrl;
+    setPreview(nextUrl);
     setFromCamera(camera);
     setBusy(true);
     setError(null);
@@ -1029,7 +1271,7 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   }
 
-  async function save() {
+  async function save(keepOpen = false) {
     if (!text.trim()) {
       setError("Nothing to save yet — scan a page first.");
       return;
@@ -1041,8 +1283,9 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
         title: title.trim() || `Scan ${new Date().toLocaleString()}`,
         text: text.trim(),
         sourceType: (fromCamera ? "camera" : "file-image") as SourceType,
+        tags: parseTags(tags),
       });
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen, title: doc.title });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save document.");
       setSaving(false);
@@ -1053,14 +1296,16 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2">
         <button
+          type="button"
           onClick={() => cameraRef.current?.click()}
-          className="flex items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 py-2.5 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 py-2.5 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
         >
           <Camera size={16} /> Take photo
         </button>
         <button
+          type="button"
           onClick={() => fileRef.current?.click()}
-          className="flex items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 py-2.5 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
+          className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-zinc-300 px-3 py-2.5 text-sm font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-900"
         >
           <ImageIcon size={16} /> Choose image
         </button>
@@ -1135,7 +1380,7 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            className={inputCls}
+            className={`${inputCls} min-h-[44px]`}
             placeholder="Document title"
             aria-label="Document title"
           />
@@ -1144,12 +1389,21 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
             onChange={(e) => setText(e.target.value)}
             rows={8}
             className={`${inputCls} whitespace-pre-wrap`}
+            aria-label="Scanned text"
           />
-          <div className="flex gap-2">
+          <input
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+            className={`${inputCls} min-h-[44px]`}
+            placeholder="Tags (comma separated, optional)"
+            aria-label="Tags"
+          />
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={runCleanup}
               disabled={cleaning || !text.trim()}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
             >
               {cleaning ? (
                 <Loader2 size={15} className="animate-spin" />
@@ -1158,13 +1412,25 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
               )}
               AI cleanup
             </button>
+            <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row">
             <button
-              onClick={save}
+              type="button"
+              onClick={() => void save(false)}
               disabled={saving || !text.trim()}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
             >
               {saving && <Loader2 size={15} className="animate-spin" />}
               Save & read
+            </button>
+            <button
+              type="button"
+              onClick={() => void save(true)}
+              disabled={saving || !text.trim()}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              Save & import another
             </button>
           </div>
         </div>
@@ -1173,7 +1439,17 @@ function ScanTab({ onSaved }: { onSaved: (id: string) => void }) {
   );
 }
 
-function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
+function UrlTab({
+  onSaved,
+  onDirtyChange,
+  hasKey,
+  onOpenSettings,
+}: {
+  onSaved: SaveCallback;
+  onDirtyChange: (dirty: boolean) => void;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
   const [url, setUrl] = useState("");
   const [cleanup, setCleanup] = useState(false);
   const [result, setResult] = useState<ExtractResult | null>(null);
@@ -1181,6 +1457,10 @@ function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isGdocs = /docs\.google\.com/i.test(url.trim());
+
+  useEffect(() => {
+    onDirtyChange(result !== null || busy);
+  }, [result, busy, onDirtyChange]);
 
   async function extract() {
     if (!url.trim()) {
@@ -1200,20 +1480,25 @@ function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   }
 
-  async function save(title: string, tags: string[]) {
+  async function save(
+    title: string,
+    text: string,
+    tags: string[],
+    keepOpen = false,
+  ) {
     if (!result) return;
     setSaving(true);
     setError(null);
     try {
       const doc = await api.createDocument({
         title,
-        text: result.text,
+        text,
         sourceType: result.sourceType,
         sourceUrl: result.sourceUrl,
         author: result.author,
         tags,
       });
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen, title: doc.title });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save document.");
       setSaving(false);
@@ -1232,13 +1517,15 @@ function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
           type="url"
           inputMode="url"
           placeholder="Paste an article link or Google Docs link…"
-          className={inputCls}
+          aria-label="Article or Google Docs URL"
+          className={`${inputCls} min-h-[44px]`}
           spellCheck={false}
         />
         <button
+          type="button"
           onClick={extract}
           disabled={busy}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
         >
           {busy && <Loader2 size={15} className="animate-spin" />}
           Import
@@ -1261,15 +1548,18 @@ function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
         Reader view is extracted automatically — paywalled or JavaScript-heavy
         pages may fail.
       </p>
-      <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
-        <input
-          type="checkbox"
-          checked={cleanup}
-          onChange={(e) => setCleanup(e.target.checked)}
-          className="h-4 w-4 accent-emerald-600"
-        />
-        AI cleanup (works offline or with AI)
-      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+          <input
+            type="checkbox"
+            checked={cleanup}
+            onChange={(e) => setCleanup(e.target.checked)}
+            className="h-4 w-4 accent-emerald-600"
+          />
+          AI cleanup (works offline or with AI)
+        </label>
+        <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
+      </div>
       <ErrorBox message={error} />
       {result && (
         <ExtractPreview
@@ -1277,13 +1567,25 @@ function UrlTab({ onSaved }: { onSaved: (id: string) => void }) {
           sourceLabel={result.sourceType === "url-gdocs" ? "Google Docs" : "Web article"}
           onSave={save}
           saving={saving}
+          hasKey={hasKey}
+          onOpenSettings={onOpenSettings}
         />
       )}
     </div>
   );
 }
 
-function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
+function PasteTab({
+  onSaved,
+  onDirtyChange,
+  hasKey,
+  onOpenSettings,
+}: {
+  onSaved: SaveCallback;
+  onDirtyChange: (dirty: boolean) => void;
+  hasKey: boolean | null;
+  onOpenSettings: () => void;
+}) {
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
   const [tags, setTags] = useState("");
@@ -1301,6 +1603,10 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const baseTextRef = useRef("");
   const stopRequestedRef = useRef(false);
+
+  useEffect(() => {
+    onDirtyChange(recording || Boolean(text.trim()) || Boolean(title.trim()));
+  }, [recording, text, title, onDirtyChange]);
 
   useEffect(() => {
     return () => {
@@ -1478,7 +1784,7 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   }
 
-  async function save() {
+  async function save(keepOpen = false) {
     if (!text.trim()) {
       setError("Paste some text first.");
       return;
@@ -1492,7 +1798,7 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
         sourceType: "paste",
         tags: parseTags(tags),
       });
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen, title: doc.title });
     } catch (e) {
       setError(
         e instanceof ApiError ? e.message : "Failed to save document.",
@@ -1506,15 +1812,16 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
       <input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        className={inputCls}
+        className={`${inputCls} min-h-[44px]`}
         placeholder="Title (optional — first line is used when empty)"
         aria-label="Title"
       />
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
+          type="button"
           onClick={() => (recording ? stopDictation() : startDictation())}
           disabled={transcribing}
-          className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium ${
+          className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium ${
             recording
               ? "border-red-400 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"
               : "border-zinc-300 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
@@ -1523,21 +1830,25 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
           {recording ? <Square size={15} /> : <Mic size={15} />}
           {recording
             ? `Stop dictation${recorderKind === "media" ? " (recording…)" : " (listening…)"}`
-            : "🎤 Voice Dictation"}
+            : "Voice Dictation"}
         </button>
         {dictated && !recording && (
-          <button
-            onClick={() => void cleanupDictated()}
-            disabled={cleaning || !text.trim()}
-            className="flex items-center gap-1.5 rounded-lg border border-emerald-500 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
-          >
-            {cleaning ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Sparkles size={15} />
-            )}
-            ✨ Clean Up with AI
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => void cleanupDictated()}
+              disabled={cleaning || !text.trim()}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
+            >
+              {cleaning ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <Sparkles size={15} />
+              )}
+              Clean Up with AI
+            </button>
+            <ApiKeyHint hasKey={hasKey} onOpenSettings={onOpenSettings} />
+          </>
         )}
       </div>
       {transcribing && (
@@ -1560,7 +1871,7 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
         <input
           value={tags}
           onChange={(e) => setTags(e.target.value)}
-          className={`${inputCls} max-w-44`}
+          className={`${inputCls} min-h-[44px] max-w-44`}
           placeholder="Tags, optional"
           aria-label="Tags"
         />
@@ -1569,14 +1880,25 @@ function PasteTab({ onSaved }: { onSaved: (id: string) => void }) {
         </span>
       </div>
       <ErrorBox message={error} />
-      <button
-        onClick={save}
-        disabled={saving || !text.trim()}
-        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-      >
-        {saving && <Loader2 size={15} className="animate-spin" />}
-        Save to library & start reading
-      </button>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          onClick={() => void save(false)}
+          disabled={saving || !text.trim()}
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+        >
+          {saving && <Loader2 size={15} className="animate-spin" />}
+          Save & start reading
+        </button>
+        <button
+          type="button"
+          onClick={() => void save(true)}
+          disabled={saving || !text.trim()}
+          className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          Save & import another
+        </button>
+      </div>
     </div>
   );
 }
@@ -1588,7 +1910,7 @@ const PRESET_FEEDS = [
   { name: "BBC News", url: "https://feeds.bbci.co.uk/news/rss.xml" },
 ];
 
-function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
+function RssTab({ onSaved }: { onSaved: SaveCallback }) {
   const [feeds, setFeeds] = useState<Feed[]>([]);
   const [items, setItems] = useState<FeedItem[]>([]);
   const [selectedFeedId, setSelectedFeedId] = useState<string | null>(null);
@@ -1596,6 +1918,7 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [subscribing, setSubscribing] = useState(false);
   const [refreshingFeedId, setRefreshingFeedId] = useState<string | null>(null);
+  const [confirmDeleteFeedId, setConfirmDeleteFeedId] = useState<string | null>(null);
   const [importingItemId, setImportingItemId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -1648,11 +1971,10 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
     }
   };
 
-  const handleDelete = async (feedId: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (!confirm("Remove this feed and its articles?")) return;
+  const handleDelete = async (feedId: string) => {
     try {
       setError(null);
+      setConfirmDeleteFeedId(null);
       await api.deleteFeed(feedId);
       if (selectedFeedId === feedId) {
         setSelectedFeedId(null);
@@ -1670,7 +1992,7 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
       setImportingItemId(item.id);
       setError(null);
       const doc = await api.importFeedItem(item.id);
-      onSaved(doc.id);
+      await onSaved(doc.id, { keepOpen: false, title: doc.title });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to import article");
       setImportingItemId(null);
@@ -1691,13 +2013,14 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           placeholder="Paste RSS, Atom, or Substack URL (e.g. https://.../feed)"
-          className={inputCls}
+          aria-label="RSS, Atom, or Substack feed URL"
+          className={`${inputCls} min-h-[44px]`}
           disabled={subscribing}
         />
         <button
           type="submit"
           disabled={subscribing || !urlInput.trim()}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
         >
           {subscribing ? <Loader2 size={16} className="animate-spin" /> : <Rss size={16} />}
           Subscribe
@@ -1743,7 +2066,8 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
           <button
             type="button"
             onClick={() => setSelectedFeedId(null)}
-            className={`rounded-lg px-2.5 py-1.5 font-medium whitespace-nowrap transition-colors ${
+            aria-pressed={selectedFeedId === null}
+            className={`min-h-[44px] rounded-lg px-3 py-1.5 font-medium whitespace-nowrap transition-colors ${
               selectedFeedId === null
                 ? "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-zinc-950"
                 : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
@@ -1754,45 +2078,73 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
           {feeds.map((feed) => {
             const isSelected = selectedFeedId === feed.id;
             const isRefreshing = refreshingFeedId === feed.id;
+            const confirmingDelete = confirmDeleteFeedId === feed.id;
             return (
               <div
                 key={feed.id}
-                onClick={() => setSelectedFeedId(feed.id)}
-                className={`group flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium whitespace-nowrap transition-colors ${
+                className={`flex min-h-[44px] items-center gap-1 rounded-lg pl-2.5 pr-1 font-medium whitespace-nowrap transition-colors ${
                   isSelected
                     ? "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-zinc-950"
-                    : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
                 }`}
               >
-                <span>{feed.title}</span>
-                {feed.unreadCount !== undefined && feed.unreadCount > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 text-[10px] ${
-                      isSelected
-                        ? "bg-emerald-700 text-white dark:bg-emerald-600"
-                        : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                    }`}
-                  >
-                    {feed.unreadCount}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedFeedId(feed.id)}
+                  aria-pressed={isSelected}
+                  className="flex min-h-[44px] items-center gap-1.5 py-1 text-left"
+                >
+                  <span>{feed.title}</span>
+                  {feed.unreadCount !== undefined && feed.unreadCount > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                        isSelected
+                          ? "bg-emerald-700 text-white dark:bg-emerald-600"
+                          : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      }`}
+                    >
+                      {feed.unreadCount}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   title="Refresh feed"
+                  aria-label={`Refresh ${feed.title}`}
                   disabled={isRefreshing}
                   onClick={(e) => void handleRefresh(feed.id, e)}
-                  className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                  className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
                 >
                   <RefreshCw size={12} className={isRefreshing ? "animate-spin" : ""} />
                 </button>
-                <button
-                  type="button"
-                  title="Delete feed"
-                  onClick={(e) => void handleDelete(feed.id, e)}
-                  className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
-                >
-                  <Trash2 size={12} />
-                </button>
+                {confirmingDelete ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(feed.id)}
+                      className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteFeedId(null)}
+                      className="rounded px-1.5 py-1 text-[11px] hover:bg-black/10 dark:hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    title="Delete feed"
+                    aria-label={`Delete ${feed.title}`}
+                    onClick={() => setConfirmDeleteFeedId(feed.id)}
+                    className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -1832,10 +2184,21 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
         ) : items.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-200 p-8 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
             <Rss size={32} className="mb-2 text-zinc-400 opacity-60" />
-            <p className="font-medium">No feeds subscribed yet</p>
-            <p className="mt-1 text-xs">
-              Subscribe to an RSS or newsletter feed above or click one of the presets to get started!
-            </p>
+            {feeds.length === 0 ? (
+              <>
+                <p className="font-medium">No feeds subscribed yet</p>
+                <p className="mt-1 text-xs">
+                  Subscribe to an RSS or newsletter feed above or click one of the presets to get started!
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-medium">No articles in this feed yet</p>
+                <p className="mt-1 text-xs">
+                  Try refreshing the feed or selecting another subscribed feed above.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
@@ -1888,14 +2251,14 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
                       type="button"
                       disabled={isImporting}
                       onClick={() => void handleImportAndListen(item)}
-                      className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
                     >
                       {isImporting ? (
                         <Loader2 size={13} className="animate-spin" />
                       ) : (
                         <Headphones size={13} />
                       )}
-                      <span>🎧 Import & Listen</span>
+                      <span>Import & Listen</span>
                     </button>
                   </div>
                 </div>
@@ -1911,29 +2274,157 @@ function RssTab({ onSaved }: { onSaved: (id: string) => void }) {
 export function ImportModal({
   onClose,
   initialTab,
+  initialFile,
 }: {
   onClose: () => void;
-  initialTab?: string;
+  initialTab?: ImportTab;
+  initialFile?: File | null;
 }) {
-  const [tab, setTab] = useState<Tab>(() =>
-    TABS.some((t) => t.id === initialTab) ? (initialTab as Tab) : "upload",
-  );
+  const { openSettings, settingsRev } = useUI();
+  const toast = useToast();
   const router = useRouter();
+  const [tab, setTab] = useState<ImportTab>(() =>
+    initialTab && isImportTab(initialTab) ? initialTab : "upload",
+  );
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folderId, setFolderId] = useState("");
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    { type: "close" } | { type: "tab"; nextTab: ImportTab } | null
+  >(null);
+  const [resetCounter, setResetCounter] = useState(0);
+  const [activeInitialFile, setActiveInitialFile] = useState<File | null>(
+    initialFile ?? null,
+  );
 
-  function onSaved(id: string) {
+  useEffect(() => {
+    setActiveInitialFile(initialFile ?? null);
+  }, [initialFile]);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .listFolders()
+      .then((res) => {
+        if (live) setFolders(res.folders);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .settings()
+      .then((s) => {
+        if (live) setHasKey(s.hasApiKey);
+      })
+      .catch(() => {
+        if (live) setHasKey(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [settingsRev]);
+
+  const handleDirtyChange = useCallback((nextDirty: boolean) => {
+    setDirty(nextDirty);
+  }, []);
+
+  function requestTabChange(nextTab: ImportTab) {
+    if (nextTab === tab) return;
+    if (dirty) {
+      setPendingAction({ type: "tab", nextTab });
+      return;
+    }
+    setTab(nextTab);
+  }
+
+  function confirmDiscard() {
+    const action = pendingAction;
+    setPendingAction(null);
+    setDirty(false);
+    if (!action) return;
+    if (action.type === "close") {
+      onClose();
+    } else {
+      setTab(action.nextTab);
+    }
+  }
+
+  async function onSaved(
+    id: string,
+    opts?: { keepOpen?: boolean; title?: string },
+  ) {
+    if (folderId) {
+      await api.updateDocument(id, { folderId }).catch(() => {});
+    }
+    if (opts?.keepOpen) {
+      toast.success(
+        opts.title ? `Saved "${opts.title}" to library.` : "Saved to library.",
+      );
+      window.dispatchEvent(new Event("voxshelf:library-changed"));
+      setDirty(false);
+      setActiveInitialFile(null);
+      setResetCounter((c) => c + 1);
+      return;
+    }
     onClose();
     router.push(`/reader/${id}`);
     router.refresh();
   }
 
   return (
-    <Modal title="Import to VoxShelf" onClose={onClose} wide>
-      <div className="no-scrollbar mb-4 flex gap-1 overflow-x-auto rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800">
+    <Modal
+      title="Import to VoxShelf"
+      onClose={onClose}
+      preventClose={dirty}
+      onRequestClose={() => setPendingAction({ type: "close" })}
+      wide
+    >
+      {pendingAction && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+        >
+          <span className="font-medium">
+            You have unsaved work in this tab. Discard it?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingAction(null)}
+              className="min-h-[36px] rounded-lg border border-amber-300 bg-white px-2.5 font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              onClick={confirmDiscard}
+              className="min-h-[36px] rounded-lg bg-red-600 px-2.5 font-semibold text-white hover:bg-red-700"
+            >
+              {pendingAction.type === "close" ? "Discard & close" : "Discard & switch"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className="no-scrollbar mb-3 flex gap-1 overflow-x-auto rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800"
+        role="tablist"
+        aria-label="Import sources"
+      >
         {TABS.map((t) => (
           <button
             key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium sm:text-sm ${
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => requestTabChange(t.id)}
+            className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium sm:text-sm ${
               tab === t.id
                 ? "bg-white text-zinc-900 shadow dark:bg-zinc-950 dark:text-zinc-100"
                 : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -1944,12 +2435,75 @@ export function ImportModal({
           </button>
         ))}
       </div>
-      {tab === "upload" && <UploadTab onSaved={onSaved} />}
-      {tab === "article" && <UrlTab onSaved={onSaved} />}
-      {tab === "audio" && <AudioTab onSaved={onSaved} />}
-      {tab === "rss" && <RssTab onSaved={onSaved} />}
-      {tab === "paste" && <PasteTab onSaved={onSaved} />}
-      {tab === "scan" && <ScanTab onSaved={onSaved} />}
+
+      {folders.length > 0 && (
+        <div className="mb-3 flex items-center justify-end gap-2 text-xs">
+          <label className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
+            <span>Save to folder</span>
+            <select
+              value={folderId}
+              onChange={(e) => setFolderId(e.target.value)}
+              aria-label="Destination folder"
+              className="min-h-[44px] rounded-lg border border-zinc-300 px-2.5 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              <option value="">Unfiled</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+
+      {tab === "upload" && (
+        <UploadTab
+          key={`upload-${resetCounter}`}
+          onSaved={onSaved}
+          initialFile={activeInitialFile}
+          onDirtyChange={handleDirtyChange}
+          hasKey={hasKey}
+          onOpenSettings={openSettings}
+        />
+      )}
+      {tab === "article" && (
+        <UrlTab
+          key={`article-${resetCounter}`}
+          onSaved={onSaved}
+          onDirtyChange={handleDirtyChange}
+          hasKey={hasKey}
+          onOpenSettings={openSettings}
+        />
+      )}
+      {tab === "audio" && (
+        <AudioTab
+          key={`audio-${resetCounter}`}
+          onSaved={onSaved}
+          onDirtyChange={handleDirtyChange}
+          hasKey={hasKey}
+          onOpenSettings={openSettings}
+        />
+      )}
+      {tab === "rss" && <RssTab key={`rss-${resetCounter}`} onSaved={onSaved} />}
+      {tab === "paste" && (
+        <PasteTab
+          key={`paste-${resetCounter}`}
+          onSaved={onSaved}
+          onDirtyChange={handleDirtyChange}
+          hasKey={hasKey}
+          onOpenSettings={openSettings}
+        />
+      )}
+      {tab === "scan" && (
+        <ScanTab
+          key={`scan-${resetCounter}`}
+          onSaved={onSaved}
+          onDirtyChange={handleDirtyChange}
+          hasKey={hasKey}
+          onOpenSettings={openSettings}
+        />
+      )}
     </Modal>
   );
 }

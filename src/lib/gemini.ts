@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Modality } from "@google/genai";
 import { getTextModel, getTtsModel, resolveApiKey } from "./settings";
 import { discoverBestLocalLlmModel, localLlmGenerate, parseLlmJson, parseModelId } from "./localAi";
 import { isLocalTtsAvailable, listLocalVoices, mapCloudVoiceToLocal, parseLocalVoiceId } from "./localTts";
@@ -47,11 +47,63 @@ export function textModels(): string[] {
   ];
 }
 
+export const TRANSCRIBE_MODEL = "gemini-transcribe-1";
+export const LIVE_TRANSCRIBE_MODEL = "gemini-transcribe-live-1";
+
 export function transcribeModels(): string[] {
   return [
-    "gemini-3.5-transcribe",
+    TRANSCRIBE_MODEL,
     "gemini-3.8-flash",
   ];
+}
+
+export function liveTranscribeModels(): string[] {
+  return [LIVE_TRANSCRIBE_MODEL];
+}
+
+/** Mint a single-use ephemeral token scoped to live streaming speech-to-text. */
+export async function createLiveTranscribeSessionToken(opts?: {
+  key?: string | null;
+  model?: string;
+  languageCodes?: string[];
+}): Promise<{ token: string; model: string; apiVersion: "v1alpha" }> {
+  const apiKey = requireKey(opts?.key);
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1alpha" } });
+  const now = Date.now();
+  const candidates = opts?.model
+    ? [opts.model, ...liveTranscribeModels().filter((m) => m !== opts.model)]
+    : liveTranscribeModels();
+
+  let lastError: unknown;
+  for (const model of candidates) {
+    try {
+      const tokenRes = await ai.authTokens.create({
+        config: {
+          uses: 1,
+          newSessionExpireTime: new Date(now + 60_000).toISOString(),
+          expireTime: new Date(now + 30 * 60_000).toISOString(),
+          liveConnectConstraints: {
+            model,
+            config: {
+              responseModalities: [Modality.TEXT],
+              inputAudioTranscription: opts?.languageCodes?.length
+                ? { languageCodes: opts.languageCodes }
+                : {},
+            },
+          },
+        },
+      });
+      if (!tokenRes.name) {
+        throw new GeminiError("Failed to mint live transcription ephemeral token.");
+      }
+      return { token: tokenRes.name, model, apiVersion: "v1alpha" };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new GeminiError("Failed to initialize live transcription session.");
 }
 
 export function requireKey(explicit?: string | null): string {
@@ -347,7 +399,16 @@ export async function transcribeAndNoteAudio(
     required: ["title", "transcript", "summary", "notes", "actionItems", "keyPoints"],
   };
 
-  const models = ["gemini-3.8-flash", "gemini-3.5-transcribe", "gemini-3.7-flash"];
+  if (mode === "transcript-only") {
+    const transcript = await transcribeAudio(audioBase64, mimeType, explicitKey);
+    const structured = await generateNotesFromTranscript(transcript, "transcript-only", explicitKey);
+    return {
+      ...structured,
+      transcript: structured.transcript || transcript,
+    };
+  }
+
+  const models = ["gemini-3.8-flash", TRANSCRIBE_MODEL, "gemini-3.7-flash"];
 
   return tryEach(models, async (model) => {
     const response = await ai.models.generateContent({
