@@ -1,10 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { ChevronDown, ChevronUp, ListVideo, Play, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, ListVideo, Play, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { getNowPlaying } from "@/lib/globalPlayer";
 import {
   clearQueue,
+  enqueueDocument,
   getQueueState,
   moveQueueItem,
   popNextQueueItem,
@@ -12,6 +14,7 @@ import {
   setQueueAutoAdvance,
   subscribeQueue,
 } from "@/lib/queue";
+import { estimateSecondsLeft, formatDuration } from "@/lib/readingTime";
 import type { PlaybackQueueState } from "@/lib/types";
 import { Modal } from "./Modal";
 
@@ -24,44 +27,88 @@ export function QueueDrawer({
 }) {
   const router = useRouter();
   const [queue, setQueue] = useState<PlaybackQueueState>(() => getQueueState());
+  const [announcement, setAnnouncement] = useState("");
+  const nowPlaying = typeof window !== "undefined" ? getNowPlaying() : null;
+  const activeDocId = currentDocId ?? nowPlaying?.docId;
 
   useEffect(() => subscribeQueue(setQueue), []);
 
+  const canQueueCurrent =
+    Boolean(activeDocId && nowPlaying?.docId === activeDocId) &&
+    !queue.items.some((i) => i.docId === activeDocId);
+
+  const hasPlayableNext = queue.items.some((i) => i.docId !== activeDocId);
+
   const playNextNow = () => {
-    const item = popNextQueueItem();
+    let item = popNextQueueItem();
+    if (item && activeDocId && item.docId === activeDocId) {
+      item = popNextQueueItem();
+    }
     if (!item) return;
+    setAnnouncement(`Playing ${item.title}`);
     router.push(`/reader/${item.docId}?autoplay=1`);
     onClose();
   };
 
-  const playNow = (docId: string) => {
+  const playNow = (docId: string, title: string) => {
+    setAnnouncement(`Playing ${title}`);
     router.push(`/reader/${docId}?autoplay=1`);
     removeFromQueue(docId);
     onClose();
   };
 
+  const queueCurrentDoc = () => {
+    if (!nowPlaying || !activeDocId) return;
+    enqueueDocument({
+      docId: activeDocId,
+      title: nowPlaying.title,
+      author: null,
+      sentenceCount: nowPlaying.sentenceCount,
+    });
+    setAnnouncement(`Added ${nowPlaying.title} to queue`);
+  };
+
   return (
     <Modal title="Listening Queue (Up Next)" onClose={onClose}>
       <div className="space-y-4">
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 text-sm dark:border-zinc-700">
             <input
               type="checkbox"
               checked={queue.autoAdvance}
-              onChange={(e) => setQueueAutoAdvance(e.target.checked)}
+              onChange={(e) => {
+                setQueueAutoAdvance(e.target.checked);
+                setAnnouncement(
+                  e.target.checked ? "Auto-advance enabled" : "Auto-advance disabled",
+                );
+              }}
               className="h-4 w-4 accent-emerald-600"
             />
             <span className="font-medium">Auto-advance to next queued document</span>
           </label>
+          {canQueueCurrent && (
+            <button
+              onClick={queueCurrentDoc}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+            >
+              <Plus size={16} /> Queue Current
+            </button>
+          )}
           <button
             onClick={playNextNow}
-            disabled={queue.items.length === 0}
+            disabled={!hasPlayableNext}
             className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
           >
             <Play size={16} /> Play Next Now
           </button>
           <button
-            onClick={() => clearQueue()}
+            onClick={() => {
+              clearQueue();
+              setAnnouncement("Cleared listening queue");
+            }}
             disabled={queue.items.length === 0}
             className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -92,19 +139,20 @@ export function QueueDrawer({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold">
                     {item.title}
-                    {currentDocId === item.docId && (
+                    {activeDocId === item.docId && (
                       <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                         Now playing
                       </span>
                     )}
                   </p>
                   <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                    {item.author ?? "Unknown author"} · {item.sentenceCount.toLocaleString()} sentences
+                    {item.author ?? "Unknown author"} · {item.sentenceCount.toLocaleString()} sentences · ~
+                    {formatDuration(estimateSecondsLeft(item.sentenceCount * 15, 1))}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center">
                   <button
-                    onClick={() => playNow(item.docId)}
+                    onClick={() => playNow(item.docId, item.title)}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
                     aria-label={`Play ${item.title} immediately`}
                     title="Play immediately"
@@ -112,7 +160,10 @@ export function QueueDrawer({
                     <Play size={18} />
                   </button>
                   <button
-                    onClick={() => moveQueueItem(item.docId, "up")}
+                    onClick={() => {
+                      moveQueueItem(item.docId, "up");
+                      setAnnouncement(`Moved ${item.title} up`);
+                    }}
                     disabled={i === 0}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 disabled:opacity-30 dark:text-zinc-300 dark:hover:bg-zinc-800"
                     aria-label={`Move ${item.title} up`}
@@ -121,7 +172,10 @@ export function QueueDrawer({
                     <ChevronUp size={18} />
                   </button>
                   <button
-                    onClick={() => moveQueueItem(item.docId, "down")}
+                    onClick={() => {
+                      moveQueueItem(item.docId, "down");
+                      setAnnouncement(`Moved ${item.title} down`);
+                    }}
                     disabled={i === queue.items.length - 1}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 disabled:opacity-30 dark:text-zinc-300 dark:hover:bg-zinc-800"
                     aria-label={`Move ${item.title} down`}
@@ -130,7 +184,10 @@ export function QueueDrawer({
                     <ChevronDown size={18} />
                   </button>
                   <button
-                    onClick={() => removeFromQueue(item.docId)}
+                    onClick={() => {
+                      removeFromQueue(item.docId);
+                      setAnnouncement(`Removed ${item.title} from queue`);
+                    }}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                     aria-label={`Remove ${item.title} from queue`}
                     title="Remove"

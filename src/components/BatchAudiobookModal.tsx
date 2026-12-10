@@ -1,8 +1,9 @@
 "use client";
 
-import { Check, Download, Library, Loader2, Trash2, Upload } from "lucide-react";
+import { Check, Download, Library, Loader2, RotateCcw, Trash2, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client";
+import { FREE_TIER_LIMITS } from "@/lib/pricing";
 import type {
   AudiobookExportFormat,
   DocumentSummary,
@@ -29,6 +30,9 @@ export interface BatchBookJob {
   sentenceCount: number;
   completedSentences: number;
   cachedSentences: number;
+  failedSentences: number;
+  startedAt?: number;
+  finishedAt?: number;
   stage: BatchBookStage;
   error: string | null;
   downloadUrl: string | null;
@@ -52,6 +56,21 @@ const STAGE_LABEL: Record<BatchBookStage, string> = {
   error: "Error",
   cancelled: "Cancelled",
 };
+
+const STAGE_BADGE_CLASS: Record<BatchBookStage, string> = {
+  queued: "bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200",
+  importing: "bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300",
+  synthesizing: "bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300",
+  packaging: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300",
+  done: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300",
+  error: "bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-300",
+  cancelled: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300",
+};
+
+function formatClock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 
 function makeId(): string {
   try {
@@ -83,13 +102,23 @@ export function BatchAudiobookModal({
   const [stylePrompt, setStylePrompt] = useState("");
   const [autoDownload, setAutoDownload] = useState(true);
   const [running, setRunning] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [library, setLibrary] = useState<DocumentSummary[] | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jobsRef = useRef<BatchBookJob[]>([]);
+
+  useEffect(() => {
+    if (!running) return;
+    setNowTick(Date.now());
+    const t = setInterval(() => setNowTick(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [running]);
 
   useEffect(() => {
     jobsRef.current = jobs;
@@ -163,6 +192,7 @@ export function BatchAudiobookModal({
           sentenceCount: 0,
           completedSentences: 0,
           cachedSentences: 0,
+          failedSentences: 0,
           stage: "queued",
           error: null,
           downloadUrl: null,
@@ -198,6 +228,7 @@ export function BatchAudiobookModal({
           sentenceCount: d.sentenceCount,
           completedSentences: 0,
           cachedSentences: 0,
+          failedSentences: 0,
           stage: "queued",
           error: null,
           downloadUrl: null,
@@ -223,115 +254,156 @@ export function BatchAudiobookModal({
     });
   }, []);
 
-  const startBatch = useCallback(async () => {
-    if (running || jobs.length === 0) return;
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    setRunning(true);
-    try {
-      const queue = jobs
-        .filter((j) => j.stage === "queued" || j.stage === "error" || j.stage === "cancelled")
-        .map((j) => j.id);
-      for (const id of queue) {
-        if (ctrl.signal.aborted) break;
-        const latest = jobsRef.current.find((j) => j.id === id);
-        if (!latest) continue;
-        try {
-          let docId = latest.docId;
-          if (latest.sourceKind === "file" && !docId) {
-            if (!latest.file) throw new Error("Missing source file.");
-            updateJob(id, { stage: "importing", error: null });
-            const extracted = await api.extractFile(latest.file);
-            const created = await api.createDocument({
-              title: extracted.title || latest.title,
-              author: extracted.author,
-              sourceType: extracted.sourceType,
-              text: extracted.text,
-              voice,
+  const runQueue = useCallback(
+    async (queue: string[]) => {
+      if (running || queue.length === 0) return;
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setConfirmClose(false);
+      setRunning(true);
+      try {
+        for (const id of queue) {
+          if (ctrl.signal.aborted) break;
+          const latest = jobsRef.current.find((j) => j.id === id);
+          if (!latest) continue;
+          const startedAt = Date.now();
+          try {
+            let docId = latest.docId;
+            if (latest.sourceKind === "file" && !docId) {
+              if (!latest.file) throw new Error("Missing source file.");
+              updateJob(id, { stage: "importing", error: null, startedAt, finishedAt: undefined });
+              const extracted = await api.extractFile(latest.file);
+              const created = await api.createDocument({
+                title: extracted.title || latest.title,
+                author: extracted.author,
+                sourceType: extracted.sourceType,
+                text: extracted.text,
+                voice,
+              });
+              docId = created.id;
+              updateJob(id, { docId, sentenceCount: created.sentenceCount });
+              onCreatedDocs?.();
+            }
+            if (!docId) throw new Error("No document to synthesize.");
+            if (ctrl.signal.aborted) {
+              updateJob(id, { stage: "cancelled", finishedAt: Date.now() });
+              break;
+            }
+            updateJob(id, {
+              stage: "synthesizing",
+              error: null,
+              completedSentences: 0,
+              cachedSentences: 0,
+              failedSentences: 0,
+              startedAt,
+              finishedAt: undefined,
             });
-            docId = created.id;
-            updateJob(id, { docId, sentenceCount: created.sentenceCount });
-            onCreatedDocs?.();
+            let cached = 0;
+            let failed = 0;
+            await api.prerenderStream(
+              docId,
+              { voice, stylePrompt: stylePrompt.trim() || undefined, concurrency: 2 },
+              (ev: PrerenderEvent) => {
+                if (ev.type === "start") {
+                  updateJob(id, { sentenceCount: ev.total });
+                } else if (ev.type === "progress") {
+                  if (ev.cached) cached += 1;
+                  updateJob(id, {
+                    completedSentences: ev.completed,
+                    cachedSentences: cached,
+                  });
+                } else if (ev.type === "error") {
+                  failed += 1;
+                  updateJob(id, {
+                    completedSentences: ev.completed,
+                    failedSentences: failed,
+                  });
+                }
+              },
+              ctrl.signal,
+            );
+            if (ctrl.signal.aborted) {
+              updateJob(id, { stage: "cancelled", finishedAt: Date.now() });
+              break;
+            }
+            updateJob(id, { stage: "packaging" });
+            const url = api.getAudiobookExportUrl(docId, {
+              format,
+              voice,
+              style: stylePrompt,
+            });
+            const res = await fetch(url, { signal: ctrl.signal });
+            if (!res.ok) throw new Error(`Export failed (HTTP ${res.status}).`);
+            const blob = await res.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            const ext = format === "m4b" ? "m4b" : format === "wav" ? "wav" : "zip";
+            const base =
+              (jobsRef.current.find((j) => j.id === id)?.title ?? "audiobook")
+                .replace(/[^\w\d-_]+/g, "_")
+                .slice(0, 80) || "audiobook";
+            const filename = `${base}.${ext}`;
+            updateJob(id, {
+              stage: "done",
+              finishedAt: Date.now(),
+              downloadUrl: objectUrl,
+              downloadFilename: filename,
+            });
+            if (autoDownload) {
+              const a = document.createElement("a");
+              a.href = objectUrl;
+              a.download = filename;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            }
+          } catch (e) {
+            if (ctrl.signal.aborted) {
+              updateJob(id, { stage: "cancelled", finishedAt: Date.now() });
+              break;
+            }
+            updateJob(id, {
+              stage: "error",
+              finishedAt: Date.now(),
+              error: e instanceof Error ? e.message : "Batch step failed.",
+            });
           }
-          if (!docId) throw new Error("No document to synthesize.");
-          if (ctrl.signal.aborted) {
-            updateJob(id, { stage: "cancelled" });
-            break;
+        }
+      } finally {
+        abortRef.current = null;
+        setRunning(false);
+      }
+    },
+    [running, voice, format, stylePrompt, autoDownload, updateJob, onCreatedDocs],
+  );
+
+  const startBatch = useCallback(() => {
+    const queue = jobs
+      .filter((j) => j.stage === "queued" || j.stage === "error" || j.stage === "cancelled")
+      .map((j) => j.id);
+    void runQueue(queue);
+  }, [jobs, runQueue]);
+
+  const retryJob = useCallback(
+    (id: string) => {
+      void runQueue([id]);
+    },
+    [runQueue],
+  );
+
+  const clearFinished = useCallback(() => {
+    setJobs((list) => {
+      for (const j of list) {
+        if (j.stage === "done" && j.downloadUrl) {
+          try {
+            URL.revokeObjectURL(j.downloadUrl);
+          } catch {
+            // ignore
           }
-          updateJob(id, {
-            stage: "synthesizing",
-            error: null,
-            completedSentences: 0,
-            cachedSentences: 0,
-          });
-          let cached = 0;
-          await api.prerenderStream(
-            docId,
-            { voice, stylePrompt: stylePrompt.trim() || undefined, concurrency: 2 },
-            (ev: PrerenderEvent) => {
-              if (ev.type === "start") {
-                updateJob(id, { sentenceCount: ev.total });
-              } else if (ev.type === "progress") {
-                if (ev.cached) cached += 1;
-                updateJob(id, {
-                  completedSentences: ev.completed,
-                  cachedSentences: cached,
-                });
-              } else if (ev.type === "error") {
-                updateJob(id, { completedSentences: ev.completed });
-              }
-            },
-            ctrl.signal,
-          );
-          if (ctrl.signal.aborted) {
-            updateJob(id, { stage: "cancelled" });
-            break;
-          }
-          updateJob(id, { stage: "packaging" });
-          const url = api.getAudiobookExportUrl(docId, {
-            format,
-            voice,
-            style: stylePrompt,
-          });
-          const res = await fetch(url, { signal: ctrl.signal });
-          if (!res.ok) throw new Error(`Export failed (HTTP ${res.status}).`);
-          const blob = await res.blob();
-          const objectUrl = URL.createObjectURL(blob);
-          const ext = format === "m4b" ? "m4b" : format === "wav" ? "wav" : "zip";
-          const base =
-            (jobsRef.current.find((j) => j.id === id)?.title ?? "audiobook")
-              .replace(/[^\w\d-_]+/g, "_")
-              .slice(0, 80) || "audiobook";
-          const filename = `${base}.${ext}`;
-          updateJob(id, {
-            stage: "done",
-            downloadUrl: objectUrl,
-            downloadFilename: filename,
-          });
-          if (autoDownload) {
-            const a = document.createElement("a");
-            a.href = objectUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-          }
-        } catch (e) {
-          if (ctrl.signal.aborted) {
-            updateJob(id, { stage: "cancelled" });
-            break;
-          }
-          updateJob(id, {
-            stage: "error",
-            error: e instanceof Error ? e.message : "Batch step failed.",
-          });
         }
       }
-    } finally {
-      abortRef.current = null;
-      setRunning(false);
-    }
-  }, [running, jobs, voice, format, stylePrompt, autoDownload, updateJob, onCreatedDocs]);
+      return list.filter((j) => j.stage !== "done");
+    });
+  }, []);
 
   const stopBatch = useCallback(() => {
     abortRef.current?.abort();
@@ -356,10 +428,44 @@ export function BatchAudiobookModal({
   const voiceListed =
     voices.some((v) => v.name === voice) ||
     localVoices.some((v) => (v.id || v.name) === voice);
+  const isLocalVoice = voice.startsWith("local:") || voice.startsWith("device:");
+  const allDone = jobs.length > 0 && doneCount === jobs.length;
 
   return (
-    <Modal title="Batch Audiobook Studio" onClose={onClose} wide>
+    <Modal
+      title="Batch Audiobook Studio"
+      onClose={onClose}
+      wide
+      preventClose={running}
+      onRequestClose={() => setConfirmClose(true)}
+    >
       <div className="space-y-5">
+        {confirmClose && running && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+            <span className="font-medium">
+              Batch processing is running. Stop and close?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClose(false)}
+                className="min-h-[36px] rounded-md border border-amber-300 bg-white px-2.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+              >
+                Keep running
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopBatch();
+                  onClose();
+                }}
+                className="min-h-[36px] rounded-md bg-red-600 px-2.5 font-semibold text-white hover:bg-red-700"
+              >
+                Stop &amp; close
+              </button>
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block text-sm">
             <span className="mb-1 block font-semibold">Narrator Voice</span>
@@ -367,7 +473,7 @@ export function BatchAudiobookModal({
               value={voice}
               onChange={(e) => setVoice(e.target.value)}
               disabled={running}
-              className="h-11 w-full rounded-lg border border-zinc-300 px-2 dark:border-zinc-700 dark:bg-zinc-900"
+              className="h-11 w-full rounded-lg border border-zinc-300 px-2 text-base sm:text-sm dark:border-zinc-700 dark:bg-zinc-900"
             >
               {!voiceListed && <option value={voice}>{voice}</option>}
               {localVoices.length > 0 && (
@@ -398,7 +504,7 @@ export function BatchAudiobookModal({
               value={format}
               onChange={(e) => setFormat(e.target.value as AudiobookExportFormat)}
               disabled={running}
-              className="h-11 w-full rounded-lg border border-zinc-300 px-2 dark:border-zinc-700 dark:bg-zinc-900"
+              className="h-11 w-full rounded-lg border border-zinc-300 px-2 text-base sm:text-sm dark:border-zinc-700 dark:bg-zinc-900"
             >
               {FORMATS.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -416,7 +522,7 @@ export function BatchAudiobookModal({
               onChange={(e) => setStylePrompt(e.target.value)}
               disabled={running}
               placeholder="Warm, engaging audiobook narrator"
-              className="h-11 w-full rounded-lg border border-zinc-300 px-3 dark:border-zinc-700 dark:bg-zinc-900"
+              className="h-11 w-full rounded-lg border border-zinc-300 px-3 text-base sm:text-sm dark:border-zinc-700 dark:bg-zinc-900"
             />
           </label>
           <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm sm:col-span-2">
@@ -428,9 +534,18 @@ export function BatchAudiobookModal({
             />
             <span className="font-medium">Auto-download each audiobook when finished</span>
           </label>
-          {(voice.startsWith("local:") || hasApiKey === false) && (
+          {isLocalVoice ? (
             <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 sm:col-span-2 dark:bg-emerald-950/40 dark:text-emerald-300">
-              Est. cost: $0.00 (Free Local Synthesis) — runs offline on your machine without cloud API usage.
+              Est. cost: $0.00 (Free · Local) — runs offline on your machine without cloud API usage.
+            </p>
+          ) : (
+            <p className="rounded-lg bg-zinc-100 px-3 py-2 text-xs text-zinc-700 sm:col-span-2 dark:bg-zinc-800 dark:text-zinc-300">
+              <span className="font-semibold">Cloud synthesis (Gemini):</span> ~$0.02 per 100k chars · Free tier eligible ({FREE_TIER_LIMITS}).
+              {hasApiKey === false && (
+                <span className="ml-1 font-semibold text-amber-700 dark:text-amber-400">
+                  No Gemini API key configured — add one in Settings or pick a Free Local voice.
+                </span>
+              )}
             </p>
           )}
         </div>
@@ -458,19 +573,24 @@ export function BatchAudiobookModal({
             <p className="text-sm text-zinc-600 dark:text-zinc-300">
               Drag &amp; drop book files here, or
             </p>
-            <label className="cursor-pointer rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+            >
               Pick Files
-              <input
-                type="file"
-                multiple
-                accept={ACCEPT}
-                className="hidden"
-                onChange={(e) => {
-                  addFiles(Array.from(e.target.files ?? []));
-                  e.target.value = "";
-                }}
-              />
-            </label>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                addFiles(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               EPUB, PDF, DOCX, TXT, MD, HTML
             </p>
@@ -585,13 +705,15 @@ export function BatchAudiobookModal({
                   >
                     <div className="flex items-center gap-2">
                       <p className="min-w-0 flex-1 truncate text-sm font-semibold">{job.title}</p>
-                      <span className="shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${STAGE_BADGE_CLASS[job.stage]}`}
+                      >
                         {STAGE_LABEL[job.stage]}
                       </span>
                       {!running && (
                         <button
                           onClick={() => removeJob(job.id)}
-                          className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                           aria-label={`Remove ${job.title} from batch`}
                         >
                           <Trash2 size={16} />
@@ -601,13 +723,33 @@ export function BatchAudiobookModal({
                     {(job.stage === "synthesizing" ||
                       job.stage === "importing" ||
                       job.stage === "packaging") && (
-                      <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-300" aria-live="polite">
+                      <p className="mt-1 text-xs tabular-nums text-zinc-600 dark:text-zinc-300" aria-live="polite">
                         {job.stage === "importing" && "Importing book text…"}
                         {job.stage === "synthesizing" &&
                           `Synthesizing ${job.completedSentences.toLocaleString()} / ${job.sentenceCount.toLocaleString()} sentences…`}
                         {job.stage === "packaging" && "Packaging audiobook…"}
                         {job.cachedSentences > 0 &&
                           ` (${job.cachedSentences.toLocaleString()} from cache)`}
+                        {job.failedSentences > 0 &&
+                          ` · ${job.failedSentences} failed`}
+                        {job.startedAt && (
+                          <span className="text-zinc-500 dark:text-zinc-400">
+                            {" "}· {formatClock(nowTick - job.startedAt)}
+                            {job.stage === "synthesizing" &&
+                              job.completedSentences > 0 &&
+                              job.sentenceCount > job.completedSentences &&
+                              ` · ≈${formatClock(
+                                ((nowTick - job.startedAt) / job.completedSentences) *
+                                  (job.sentenceCount - job.completedSentences),
+                              )} left`}
+                          </span>
+                        )}
+                      </p>
+                    )}
+                    {job.stage === "done" && job.startedAt && job.finishedAt && (
+                      <p className="mt-1 text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                        Finished in {formatClock(job.finishedAt - job.startedAt)}
+                        {job.failedSentences > 0 && ` · ${job.failedSentences} failed`}
                       </p>
                     )}
                     {(job.stage === "synthesizing" || job.stage === "done") && (
@@ -628,6 +770,15 @@ export function BatchAudiobookModal({
                     {job.stage === "error" && job.error && (
                       <p className="mt-1 text-xs text-red-600 dark:text-red-400">{job.error}</p>
                     )}
+                    {!running && (job.stage === "error" || job.stage === "cancelled") && (
+                      <button
+                        type="button"
+                        onClick={() => retryJob(job.id)}
+                        className="mt-2 flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 text-xs font-semibold hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                      >
+                        <RotateCcw size={13} /> Retry
+                      </button>
+                    )}
                     {job.stage === "done" && job.downloadUrl && job.downloadFilename && (
                       <button
                         onClick={() =>
@@ -645,12 +796,23 @@ export function BatchAudiobookModal({
 
             <div className="flex flex-wrap gap-2">
               {!running ? (
-                <button
-                  onClick={() => void startBatch()}
-                  className="min-h-[44px] rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-                >
-                  {doneCount > 0 ? "Resume Batch" : "Start Batch"}
-                </button>
+                allDone ? (
+                  <button
+                    type="button"
+                    onClick={clearFinished}
+                    className="min-h-[44px] rounded-lg border border-zinc-300 px-5 text-sm font-semibold hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    Clear Finished
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startBatch}
+                    className="min-h-[44px] rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                  >
+                    {doneCount > 0 ? "Resume Batch" : "Start Batch"}
+                  </button>
+                )
               ) : (
                 <button
                   onClick={stopBatch}

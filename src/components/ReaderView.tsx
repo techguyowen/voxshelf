@@ -10,6 +10,7 @@ import {
   Languages,
   Loader2,
   Mic,
+  MoreHorizontal,
   Pause,
   Play,
   RotateCcw,
@@ -25,6 +26,7 @@ import {
   Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   memo,
   useCallback,
@@ -35,7 +37,7 @@ import {
 } from "react";
 import { usePlayer } from "@/hooks/usePlayer";
 import { api, downloadTextFile, formatBytes, safeFilename } from "@/lib/client";
-import { getSharedAudio } from "@/lib/globalPlayer";
+import { clearNowPlaying, getSharedAudio, publishNowPlaying } from "@/lib/globalPlayer";
 import { buildMasterStudyGuideMarkdown } from "@/lib/studyGuide";
 import {
   getOfflineDocument,
@@ -43,7 +45,6 @@ import {
   removeDocumentFromDevice,
 } from "@/lib/offlineStore";
 import { applyAutoSkip, loadAutoSkip, saveAutoSkip, type AutoSkipOptions } from "@/lib/autoSkip";
-import { publishNowPlaying } from "@/lib/globalPlayer";
 import { haptic } from "@/lib/haptics";
 import { estimateTtsCostUsd, formatUsd } from "@/lib/pricing";
 import {
@@ -226,32 +227,79 @@ function TextChunk({ text, bionic }: { text: string; bionic: boolean }) {
   );
 }
 
+type HighlightRange = { start: number; end: number; color: HighlightColor; id: string };
+
+function computeHighlightRanges(text: string, highlights: Highlight[]): HighlightRange[] {
+  if (highlights.length === 0) return [];
+  const ranges: HighlightRange[] = [];
+  for (const h of highlights) {
+    if (!h.text) continue;
+    const at = text.indexOf(h.text);
+    if (at !== -1) {
+      ranges.push({ start: at, end: at + h.text.length, color: h.color, id: h.id });
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  const merged: HighlightRange[] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start < last.end) continue;
+    merged.push(r);
+  }
+  return merged;
+}
+
 function WordSpans({
   text,
   activeWord,
   bionic,
+  highlights,
 }: {
   text: string;
   activeWord: number;
   bionic: boolean;
+  highlights: Highlight[];
 }) {
+  const ranges = computeHighlightRanges(text, highlights);
   const nodes: React.ReactNode[] = [];
   const parts = text.split(/(\s+)/);
   let w = -1;
+  let offset = 0;
+  let rIdx = 0;
   parts.forEach((part, i) => {
+    const start = offset;
+    const end = start + part.length;
+    offset = end;
+    while (rIdx < ranges.length && ranges[rIdx].end <= start) rIdx++;
+    const hl =
+      rIdx < ranges.length && end > ranges[rIdx].start && start < ranges[rIdx].end
+        ? ranges[rIdx]
+        : null;
+
+    let content: React.ReactNode;
     if (part === "" || /^\s+$/.test(part)) {
-      nodes.push(<span key={i}>{part}</span>);
+      content = <span key={i}>{part}</span>;
     } else {
       w += 1;
       const mine = w;
-      nodes.push(
+      content = (
         <span
           key={i}
           className={`vf-word${mine === activeWord ? " vf-word-active" : ""}`}
         >
           {bionic ? <BionicWord word={part} /> : part}
-        </span>,
+        </span>
       );
+    }
+
+    if (hl && part !== "") {
+      nodes.push(
+        <mark key={`${hl.id}-${i}`} className={`vf-hl vf-hl-${hl.color}`}>
+          {content}
+        </mark>,
+      );
+    } else {
+      nodes.push(content);
     }
   });
   return <>{nodes}</>;
@@ -267,27 +315,7 @@ function HighlightedText({
   highlights: Highlight[];
   bionic: boolean;
 }) {
-  if (highlights.length === 0) return <TextChunk text={text} bionic={bionic} />;
-  type Range = { start: number; end: number; color: HighlightColor; id: string };
-  const ranges: Range[] = [];
-  for (const h of highlights) {
-    if (!h.text) continue;
-    let from = 0;
-    for (;;) {
-      const at = text.indexOf(h.text, from);
-      if (at === -1) break;
-      ranges.push({ start: at, end: at + h.text.length, color: h.color, id: h.id });
-      from = at + 1;
-      break; // one mark per highlight keeps overlapping notes readable
-    }
-  }
-  ranges.sort((a, b) => a.start - b.start);
-  const merged: Range[] = [];
-  for (const r of ranges) {
-    const last = merged[merged.length - 1];
-    if (last && r.start < last.end) continue; // skip overlaps
-    merged.push(r);
-  }
+  const merged = computeHighlightRanges(text, highlights);
   if (merged.length === 0) return <TextChunk text={text} bionic={bionic} />;
   const nodes: React.ReactNode[] = [];
   let pos = 0;
@@ -348,8 +376,27 @@ const SentenceItem = memo(function SentenceItem({
   return (
     <p
       data-idx={sentence.idx}
-      onClick={clickable ? () => onPlay(sentence.idx) : undefined}
-      className={`vf-sentence${active ? " vf-sentence-active" : ""}${near ? " vf-sentence-near" : ""}${skipped ? " vf-sentence-skipped" : ""}${dimmed && !active ? " opacity-30" : ""}${dimmed ? " transition-opacity" : ""}`}
+      role={clickable ? "button" : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      onClick={
+        clickable
+          ? () => {
+              if (window.getSelection()?.toString().trim()) return;
+              onPlay(sentence.idx);
+            }
+          : undefined
+      }
+      onKeyDown={
+        clickable
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onPlay(sentence.idx);
+              }
+            }
+          : undefined
+      }
+      className={`vf-sentence${active ? " vf-sentence-active" : ""}${near ? " vf-sentence-near" : ""}${skipped ? " vf-sentence-skipped" : ""}${dimmed && !active ? " opacity-30" : ""}${dimmed ? " transition-opacity" : ""}${clickable ? " rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" : ""}`}
       style={clickable ? undefined : { cursor: "default" }}
       title={skipped ? "Skipped by auto-skip" : clickable ? "Click to play from here" : undefined}
     >
@@ -369,7 +416,7 @@ const SentenceItem = memo(function SentenceItem({
         </span>
       )}
       {active ? (
-        <WordSpans text={displayText} activeWord={activeWord} bionic={bionic} />
+        <WordSpans text={displayText} activeWord={activeWord} bionic={bionic} highlights={highlights} />
       ) : (
         <HighlightedText text={sentence.text} highlights={highlights} bionic={bionic} />
       )}
@@ -447,10 +494,10 @@ function TimelineScrubber({
       tabIndex={0}
       aria-label="Document timeline"
       aria-valuemin={1}
-      aria-valuemax={total}
+      aria-valuemax={Math.max(1, total)}
       aria-valuenow={currentIdx + 1}
       aria-valuetext={`Sentence ${currentIdx + 1} of ${total}`}
-      className="group relative mb-4 h-7 cursor-pointer outline-none"
+      className="group relative mb-4 h-7 cursor-pointer rounded outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
       onMouseMove={(e) => setHoverIdx(idxFromClientX(e.clientX))}
       onMouseLeave={() => setHoverIdx(null)}
       onClick={(e) => {
@@ -460,10 +507,20 @@ function TimelineScrubber({
       onKeyDown={(e) => {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
+          e.stopPropagation();
           onJump(Math.max(0, currentIdx - 1));
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
-          onJump(Math.min(total - 1, currentIdx + 1));
+          e.stopPropagation();
+          onJump(Math.min(Math.max(0, total - 1), currentIdx + 1));
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          e.stopPropagation();
+          onJump(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          e.stopPropagation();
+          onJump(Math.max(0, total - 1));
         }
       }}
     >
@@ -544,6 +601,8 @@ const ORIG_SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 function OriginalAudioPlayerBar({
   doc,
   isPlaying,
+  isLoading,
+  error,
   currentTime,
   duration,
   speed,
@@ -556,9 +615,12 @@ function OriginalAudioPlayerBar({
   onToggleMute,
   onSwitchToGemini,
   onOpenNotes,
+  onDismissError,
 }: {
   doc: DocumentDetail;
   isPlaying: boolean;
+  isLoading?: boolean;
+  error?: string | null;
   currentTime: number;
   duration: number;
   speed: number;
@@ -571,10 +633,34 @@ function OriginalAudioPlayerBar({
   onToggleMute: () => void;
   onSwitchToGemini: () => void;
   onOpenNotes: () => void;
+  onDismissError?: () => void;
 }) {
   return (
     <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 px-4 py-2.5 shadow-2xl backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/95">
       <div className="mx-auto flex max-w-4xl flex-col gap-2">
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-300"
+          >
+            <span className="min-w-0 flex-1 truncate">{error}</span>
+            <button
+              onClick={onTogglePlay}
+              className="shrink-0 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 dark:bg-red-500 dark:text-zinc-950 dark:hover:bg-red-400"
+            >
+              Retry
+            </button>
+            {onDismissError && (
+              <button
+                onClick={onDismissError}
+                className="rounded p-1 hover:bg-red-100 dark:hover:bg-red-900"
+                aria-label="Dismiss error"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        )}
         {/* Scrubber Progress Bar */}
         <div className="flex items-center gap-2">
           <span className="w-10 text-right font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -589,6 +675,7 @@ function OriginalAudioPlayerBar({
             onChange={(e) => onSeek(Number(e.target.value))}
             className="h-1.5 flex-1 cursor-pointer accent-emerald-600 dark:accent-emerald-400"
             aria-label="Seek original audio"
+            aria-valuetext={`${formatAudioClock(currentTime)} of ${formatAudioClock(duration)}`}
           />
           <span className="w-10 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
             {formatAudioClock(duration)}
@@ -626,10 +713,18 @@ function OriginalAudioPlayerBar({
 
             <button
               onClick={onTogglePlay}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow hover:bg-emerald-700 active:scale-95 dark:bg-emerald-500 dark:text-zinc-950"
-              aria-label={isPlaying ? "Pause" : "Play"}
+              disabled={isLoading}
+              aria-busy={isLoading || undefined}
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow hover:bg-emerald-700 active:scale-95 disabled:opacity-70 dark:bg-emerald-500 dark:text-zinc-950"
+              aria-label={isLoading ? "Loading original audio" : isPlaying ? "Pause" : "Play"}
             >
-              {isPlaying ? <Pause size={20} /> : <Play size={20} className="ml-0.5" />}
+              {isLoading ? (
+                <Loader2 size={20} className="animate-spin" />
+              ) : isPlaying ? (
+                <Pause size={20} />
+              ) : (
+                <Play size={20} className="ml-0.5" />
+              )}
             </button>
 
             <button
@@ -690,6 +785,7 @@ function OriginalAudioPlayerBar({
 type AiTab = "notes" | "summary" | "explain" | "chat" | "quiz" | "cards" | "podcast" | "bookmarks" | "highlights";
 
 export function ReaderView({ docId }: { docId: string }) {
+  const router = useRouter();
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -720,13 +816,28 @@ export function ReaderView({ docId }: { docId: string }) {
   // Original Audio state
   const origAudioRef = useRef<HTMLAudioElement | null>(null);
   const [origIsPlaying, setOrigIsPlaying] = useState(false);
+  const [origLoading, setOrigLoading] = useState(false);
+  const [origError, setOrigError] = useState<string | null>(null);
   const [origCurrentTime, setOrigCurrentTime] = useState(0);
   const [origDuration, setOrigDuration] = useState(0);
   const [origSpeed, setOrigSpeed] = useState(1);
   const [origVolume, setOrigVolume] = useState(() => loadVolume());
   const [origMuted, setOrigMuted] = useState(() => loadMuted());
 
+  const playbackSourceRef = useRef(playbackSource);
+  playbackSourceRef.current = playbackSource;
+
   useEffect(() => {
+    return () => {
+      if (playbackSourceRef.current === "original") {
+        clearNowPlaying();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setOrigLoading(false);
+    setOrigError(null);
     if (doc?.originalAudioUrl) {
       setPlaybackSource("original");
     } else {
@@ -749,11 +860,14 @@ export function ReaderView({ docId }: { docId: string }) {
   const playOriginal = useCallback((seekTime?: number) => {
     const audio = origAudioRef.current;
     if (!audio) return;
+    setOrigError(null);
     if (typeof seekTime === "number" && Number.isFinite(seekTime)) {
       audio.currentTime = seekTime;
       setOrigCurrentTime(seekTime);
     }
-    audio.play().catch(() => {});
+    audio.play().catch((e) => {
+      setOrigError(e instanceof Error ? e.message : "Could not play original audio.");
+    });
   }, []);
 
   const pauseOriginal = useCallback(() => {
@@ -765,8 +879,11 @@ export function ReaderView({ docId }: { docId: string }) {
   const toggleOriginal = useCallback(() => {
     const audio = origAudioRef.current;
     if (!audio) return;
+    setOrigError(null);
     if (audio.paused) {
-      audio.play().catch(() => {});
+      audio.play().catch((e) => {
+        setOrigError(e instanceof Error ? e.message : "Could not play original audio.");
+      });
     } else {
       audio.pause();
     }
@@ -829,7 +946,11 @@ export function ReaderView({ docId }: { docId: string }) {
     setAiOpen(true);
   }
   const [selection, setSelection] = useState<TextSelection | null>(null);
-  const [selAnchor, setSelAnchor] = useState<{ sentenceIdx: number; x: number; y: number } | null>(null);
+  const [selAnchor, setSelAnchor] = useState<{ sentenceIdx: number; x: number; y: number; below: boolean } | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [activeOffScreen, setActiveOffScreen] = useState(false);
+  const programmaticScrollUntil = useRef(0);
   const [hlNote, setHlNote] = useState("");
   const [hlNoteOpen, setHlNoteOpen] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -1010,7 +1131,23 @@ export function ReaderView({ docId }: { docId: string }) {
     return map;
   }, [doc?.dialogueActing]);
 
-  const player = usePlayer(doc, { onProgress: persistProgress, filterSentence });
+  const handleDeviceFallback = useCallback(() => {
+    toast.info("Cloud TTS unavailable — switched to on-device browser speech.");
+  }, [toast]);
+
+  const handleNavigateDoc = useCallback(
+    (nextId: string) => {
+      router.push(`/reader/${nextId}?autoplay=1`);
+    },
+    [router],
+  );
+
+  const player = usePlayer(doc, {
+    onProgress: persistProgress,
+    filterSentence,
+    onDeviceFallback: handleDeviceFallback,
+    onNavigateDoc: handleNavigateDoc,
+  });
 
   // Compute synchronized karaoke active sentence index
   const activeSentenceIdx = useMemo(() => {
@@ -1078,6 +1215,7 @@ export function ReaderView({ docId }: { docId: string }) {
 
   const handlePlay = useCallback(
     (idx: number) => {
+      if (window.getSelection()?.toString().trim()) return;
       if (!appearance.clickToListen || !doc) return;
       haptic();
       setResumeDismissed(true);
@@ -1334,7 +1472,7 @@ export function ReaderView({ docId }: { docId: string }) {
     if (!doc) return;
     const patch: Record<string, unknown> = {};
     if (Math.abs(player.speed - doc.speed) > 0.001) patch.speed = player.speed;
-    if (player.voice !== doc.voice) patch.voice = player.voice;
+    if (player.voice !== doc.voice && !player.isDeviceFallback) patch.voice = player.voice;
     if ((player.stylePrompt || "") !== (doc.stylePrompt || "")) {
       patch.stylePrompt = player.stylePrompt;
     }
@@ -1348,20 +1486,39 @@ export function ReaderView({ docId }: { docId: string }) {
         .catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [doc, player.speed, player.voice, player.stylePrompt]);
+  }, [doc, player.speed, player.voice, player.isDeviceFallback, player.stylePrompt]);
 
   // Auto-scroll the active sentence into view while playing — but never
-  // fight the user: manual scrolls/touches pause auto-scroll for 4 seconds.
+  // fight the user: manual scrolls/touches/keys/scrollbar pause auto-scroll for 4 seconds.
   const firstScroll = useRef(true);
   useEffect(() => {
     const hold = () => {
       autoScrollHoldUntil.current = Date.now() + 4000;
     };
+    const onScroll = () => {
+      if (Date.now() > programmaticScrollUntil.current) {
+        hold();
+      }
+    };
+    const onKeyScroll = (e: KeyboardEvent) => {
+      if (
+        e.key === "PageUp" ||
+        e.key === "PageDown" ||
+        e.key === "Home" ||
+        e.key === "End"
+      ) {
+        hold();
+      }
+    };
     window.addEventListener("wheel", hold, { passive: true });
     window.addEventListener("touchstart", hold, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("keydown", onKeyScroll);
     return () => {
       window.removeEventListener("wheel", hold);
       window.removeEventListener("touchstart", hold);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("keydown", onKeyScroll);
     };
   }, []);
   useEffect(() => {
@@ -1383,6 +1540,7 @@ export function ReaderView({ docId }: { docId: string }) {
       const reduced = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
       ).matches;
+      programmaticScrollUntil.current = Date.now() + 700;
       el.scrollIntoView({
         behavior: reduced || firstScroll.current ? "auto" : "smooth",
         block: "center",
@@ -1390,6 +1548,29 @@ export function ReaderView({ docId }: { docId: string }) {
     }
     firstScroll.current = false;
   }, [doc, activeSentenceIdx, origIsPlaying, player.status, playbackSource]);
+
+  // Track whether the active sentence has scrolled off-screen.
+  useEffect(() => {
+    if (!doc) {
+      setActiveOffScreen(false);
+      return;
+    }
+    const el = articleRef.current?.querySelector(
+      `[data-idx="${activeSentenceIdx}"]`,
+    );
+    if (!el) {
+      setActiveOffScreen(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setActiveOffScreen(!entry.isIntersecting);
+      },
+      { threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [doc, activeSentenceIdx]);
 
   // Background tab resync & mobile lockscreen wakeup: when the tab/screen
   // becomes visible again mid-playback, re-sync the audio cursor state and
@@ -1466,13 +1647,23 @@ export function ReaderView({ docId }: { docId: string }) {
     }
     try {
       const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setSelAnchor(null);
+        return;
+      }
       const x = Math.min(
         window.innerWidth - 300,
         Math.max(12, rect.left + rect.width / 2 - 140),
       );
-      setSelAnchor({ sentenceIdx: anchorIdx, x, y: rect.top });
+      const below = rect.top < 140;
+      setSelAnchor({
+        sentenceIdx: anchorIdx,
+        x,
+        y: below ? rect.bottom + 8 : rect.top - 8,
+        below,
+      });
     } catch {
-      setSelAnchor({ sentenceIdx: anchorIdx, x: 16, y: 120 });
+      setSelAnchor({ sentenceIdx: anchorIdx, x: 16, y: 120, below: false });
     }
     setSelection({ text, context });
   }, [doc]);
@@ -1484,6 +1675,28 @@ export function ReaderView({ docId }: { docId: string }) {
     setHlNote("");
     setHlNoteOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (!selection || !selAnchor) return;
+    const onScroll = () => updateSelection();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [selection, selAnchor, updateSelection]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+    };
+  }, [moreMenuOpen]);
 
   // Swipe navigation: horizontal swipes on the article step sentences.
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -1737,7 +1950,9 @@ export function ReaderView({ docId }: { docId: string }) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (rsvpOpen) return; // RSVP modal owns all shortcuts (incl. Escape) while open.
     if (e.key === "Escape") {
-      if (castOpen) setCastOpen(false);
+      if (moreMenuOpen) setMoreMenuOpen(false);
+      else if (selection || selAnchor) clearSelection();
+      else if (castOpen) setCastOpen(false);
       else if (aiOpen) setAiOpen(false);
       else if (tocOpen) setTocOpen(false);
       else if (showAutoSkip) setShowAutoSkip(false);
@@ -1755,8 +1970,17 @@ export function ReaderView({ docId }: { docId: string }) {
     ) {
       return;
     }
+    const isInteractiveSpaceTarget =
+      t instanceof HTMLElement &&
+      (t.tagName === "BUTTON" ||
+        (t.tagName === "A" && t.hasAttribute("href")) ||
+        t.closest('[role="button"], [role="switch"], [role="radio"], [role="slider"]') !== null);
+    const isSliderOrRadioGroup =
+      t instanceof HTMLElement &&
+      t.closest('[role="slider"], [role="radiogroup"], [role="radio"]') !== null;
     switch (e.key) {
       case " ":
+        if (isInteractiveSpaceTarget) return;
         e.preventDefault();
         haptic();
         if (playbackSource === "original") {
@@ -1766,6 +1990,7 @@ export function ReaderView({ docId }: { docId: string }) {
         }
         break;
       case "ArrowLeft":
+        if (isSliderOrRadioGroup) return;
         e.preventDefault();
         haptic();
         if (playbackSource === "original") {
@@ -1777,6 +2002,7 @@ export function ReaderView({ docId }: { docId: string }) {
         }
         break;
       case "ArrowRight":
+        if (isSliderOrRadioGroup) return;
         e.preventDefault();
         haptic();
         if (playbackSource === "original") {
@@ -1788,6 +2014,8 @@ export function ReaderView({ docId }: { docId: string }) {
         }
         break;
       case "ArrowUp":
+        if (isSliderOrRadioGroup) return;
+        // fall through
       case "]":
         e.preventDefault();
         if (playbackSource === "original") {
@@ -1797,6 +2025,8 @@ export function ReaderView({ docId }: { docId: string }) {
         }
         break;
       case "ArrowDown":
+        if (isSliderOrRadioGroup) return;
+        // fall through
       case "[":
         e.preventDefault();
         if (playbackSource === "original") {
@@ -1876,7 +2106,7 @@ export function ReaderView({ docId }: { docId: string }) {
       <div className="mb-3 flex items-center gap-2">
         <Link
           href="/"
-          className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
           aria-label="Back to library"
         >
           <ArrowLeft size={19} />
@@ -1891,59 +2121,8 @@ export function ReaderView({ docId }: { docId: string }) {
           </p>
         </div>
         <button
-          onClick={() => setShowAppearance((v) => !v)}
-          className={`rounded-lg p-2 ${showAppearance ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
-          aria-label="Reading appearance"
-          title="Font & layout"
-        >
-          <Type size={19} />
-        </button>
-        <button
-          onClick={() => setShowAutoSkip(true)}
-          className={`rounded-lg p-2 ${autoSkip.enabled ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
-          aria-label="Auto-skip settings"
-          title="Auto-skip content"
-        >
-          <FastForward size={19} />
-        </button>
-        <button
-          onClick={() => setPronOpen(true)}
-          className="flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Phonetic Pronunciations"
-          title="Phonetic Pronunciations"
-        >
-          <Volume2 size={15} />
-          <span className="hidden sm:inline">Phonetic Pronunciations</span>
-        </button>
-        <button
-          onClick={() => setPrefs((p) => ({ ...p, rulerMode: !p.rulerMode }))}
-          className={`rounded-lg p-2 ${prefs.rulerMode ? "bg-amber-200 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
-          aria-label="Toggle reading ruler"
-          title="Reading ruler (R)"
-          aria-pressed={prefs.rulerMode}
-        >
-          <Focus size={19} />
-        </button>
-        <button
-          onClick={() => setRsvpOpen(true)}
-          className="flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Speed Reader (RSVP Mode)"
-          title="Speed Reader (RSVP Mode)"
-        >
-          <Zap size={15} />
-          <span className="hidden sm:inline">⚡ Speed Reader</span>
-        </button>
-        <button
-          onClick={() => addBookmark("")}
-          className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Bookmark current sentence"
-          title="Bookmark current sentence (B)"
-        >
-          <BookmarkPlus size={19} />
-        </button>
-        <button
           onClick={() => setTocOpen((v) => !v)}
-          className={`flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold ${tocOpen ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+          className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${tocOpen ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
           aria-label="Open table of contents"
           title="Table of contents (T)"
           aria-expanded={tocOpen}
@@ -1954,112 +2133,215 @@ export function ReaderView({ docId }: { docId: string }) {
           <span className="hidden sm:inline">TOC</span>
         </button>
         <button
-          onClick={() => openAi("notes")}
-          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-            doc.audioNotes
-              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900"
-              : "text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          }`}
-          aria-label="Audio Notes"
-          title="Notes & Takeaways (N)"
+          onClick={() => setShowAppearance((v) => !v)}
+          className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg ${showAppearance ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+          aria-label="Reading appearance"
+          aria-expanded={showAppearance}
+          title="Font & layout"
         >
-          <StickyNote size={15} />
-          <span className="hidden sm:inline">Notes</span>
+          <Type size={19} />
         </button>
-        <button
-          onClick={() => setCastOpen(true)}
-          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-            doc.dialogueActing && doc.dialogueActing.enabled !== false
-              ? "bg-purple-100 text-purple-800 hover:bg-purple-200 dark:bg-purple-950/70 dark:text-purple-300 dark:hover:bg-purple-900"
-              : "text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          }`}
-          aria-label="Cast / Dialogue Acting"
-          title="Cast / Dialogue Acting (🎭)"
-        >
-          <span role="img" aria-hidden="true">
-            🎭
-          </span>
-          <span className="hidden sm:inline">Cast</span>
-          {doc.dialogueActing && doc.dialogueActing.characters.length > 0 && (
-            <span className="rounded-full bg-purple-200/80 px-1 text-[10px] tabular-nums font-bold text-purple-800 dark:bg-purple-900 dark:text-purple-200">
-              {doc.dialogueActing.characters.length}
-            </span>
+        <div ref={moreMenuRef} className="relative shrink-0">
+          <button
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg ${moreMenuOpen ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+            aria-label="More reader actions"
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            title="More actions"
+          >
+            <MoreHorizontal size={19} />
+          </button>
+          {moreMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Reader actions"
+              className="absolute right-0 top-full z-50 mt-1.5 w-64 max-h-[75vh] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openAi("podcast");
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+              >
+                <Mic size={15} className="shrink-0" />
+                <span className="flex-1">AI Podcast</span>
+                <kbd className="text-[10px] text-zinc-400">P</kbd>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openAi("summary");
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Sparkles size={15} className="shrink-0" />
+                <span className="flex-1">AI Assistant</span>
+                <kbd className="text-[10px] text-zinc-400">A</kbd>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openAi("notes");
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <StickyNote size={15} className="shrink-0" />
+                <span className="flex-1">Audio Notes</span>
+                <kbd className="text-[10px] text-zinc-400">N</kbd>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setRsvpOpen(true);
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Zap size={15} className="shrink-0" />
+                <span className="flex-1">Speed Reader (RSVP)</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setPrefs((p) => ({ ...p, rulerMode: !p.rulerMode }));
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Focus size={15} className="shrink-0" />
+                <span className="flex-1">Reading Ruler</span>
+                {prefs.rulerMode && (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+                    On
+                  </span>
+                )}
+                <kbd className="text-[10px] text-zinc-400">R</kbd>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  addBookmark("");
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <BookmarkPlus size={15} className="shrink-0" />
+                <span className="flex-1">Bookmark Sentence</span>
+                <kbd className="text-[10px] text-zinc-400">B</kbd>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setCastOpen(true);
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span role="img" aria-hidden="true" className="w-[15px] text-center">
+                  🎭
+                </span>
+                <span className="flex-1">Cast / Dialogue Acting</span>
+                {doc.dialogueActing && doc.dialogueActing.characters.length > 0 && (
+                  <span className="rounded-full bg-purple-100 px-1.5 text-[10px] font-bold tabular-nums text-purple-800 dark:bg-purple-950 dark:text-purple-200">
+                    {doc.dialogueActing.characters.length}
+                  </span>
+                )}
+              </button>
+              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setShowAutoSkip(true);
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <FastForward size={15} className="shrink-0" />
+                <span className="flex-1">Auto-skip Content</span>
+                {autoSkip.enabled && (
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                    On
+                  </span>
+                )}
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setPronOpen(true);
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Volume2 size={15} className="shrink-0" />
+                <span className="flex-1">Pronunciations</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setPrerenderOpen(true);
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Zap size={15} className="shrink-0" />
+                <span className="flex-1">Pre-render Offline Audio</span>
+                <span className="text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {prerenderStats ? `${prerenderStats.percentCached}%` : "…"}
+                </span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  handleDeviceButton();
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span aria-hidden="true" className="w-[15px] text-center">
+                  📱
+                </span>
+                <span className="flex-1">
+                  {onDevice?.onDevice ? "Saved on Device" : "Download to Device"}
+                </span>
+                {onDevice?.onDevice && (
+                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                    {formatBytes(onDevice.bytes)}
+                  </span>
+                )}
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  exportStudyGuide();
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <span aria-hidden="true" className="w-[15px] text-center">
+                  📚
+                </span>
+                <span className="flex-1">Export Study Guide (.md)</span>
+              </button>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  openShortcuts();
+                }}
+                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Keyboard size={15} className="shrink-0" />
+                <span className="flex-1">Keyboard Shortcuts</span>
+                <kbd className="text-[10px] text-zinc-400">?</kbd>
+              </button>
+            </div>
           )}
-        </button>
-        <button
-          onClick={() => openAi("summary")}
-          className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Open AI assistant"
-          title="AI assistant (A)"
-        >
-          <Sparkles size={19} />
-        </button>
-        <button
-          onClick={openShortcuts}
-          className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >
-          <Keyboard size={19} />
-        </button>
-        <button
-          onClick={() => setPrerenderOpen(true)}
-          className={`flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold ${
-            prerenderStats?.isFullyCached
-              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900"
-              : "bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:hover:bg-amber-900"
-          }`}
-          aria-label="Pre-render offline audio"
-          title={
-            prerenderStats
-              ? `Offline audio: ${prerenderStats.percentCached}% cached — click to pre-render`
-              : "Pre-render offline audio"
-          }
-        >
-          <Zap size={15} />
-          <span className="tabular-nums">
-            {prerenderStats ? `${prerenderStats.percentCached}%` : "…"}
-          </span>
-          <span className="hidden sm:inline">Pre-render</span>
-        </button>
-        <button
-          onClick={() => openAi("podcast")}
-          className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-          aria-label="Generate AI podcast"
-          title="Generate AI podcast"
-        >
-          <Mic size={15} />
-          <span className="hidden sm:inline">🎙️ Podcast</span>
-        </button>
-        <button
-          onClick={exportStudyGuide}
-          className="flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800"
-          aria-label="Export study guide as Markdown"
-          title="Download notes, highlights and bookmarks as a Markdown study guide"
-        >
-          <span aria-hidden="true">📚</span>
-          <span className="hidden sm:inline">Study Guide (.md)</span>
-        </button>
-        <button
-          onClick={handleDeviceButton}
-          className={`flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-semibold ${
-            onDevice?.onDevice
-              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900"
-              : "bg-sky-100 text-sky-900 hover:bg-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:hover:bg-sky-900"
-          }`}
-          aria-label={
-            onDevice?.onDevice
-              ? "Remove this book from device storage"
-              : "Download this book to the device"
-          }
-          title={
-            onDevice?.onDevice
-              ? `Saved on this device (${formatBytes(onDevice.bytes)}) — click to remove`
-              : "Download book + audio to this device for offline listening"
-          }
-        >
-          📱<span className="hidden sm:inline">{onDevice?.onDevice ? "Saved" : "Download"}</span>
-        </button>
+        </div>
       </div>
 
       {/* Dual Playback Switcher */}
@@ -2250,7 +2532,7 @@ export function ReaderView({ docId }: { docId: string }) {
       </div>
 
       {showAppearance && (
-        <div className="mb-4">
+        <div className="fixed right-3 top-16 bottom-28 z-50 w-[min(calc(100vw-1.5rem),28rem)] overflow-y-auto rounded-xl shadow-2xl">
           <AppearanceMenu
             prefs={appearance}
             onChange={setAppearance}
@@ -2264,7 +2546,11 @@ export function ReaderView({ docId }: { docId: string }) {
             onFocusMask={(v) => setPrefs((p) => ({ ...p, focusMask: v }))}
             pageWidth={prefs.pageWidth}
             onPageWidth={(v) => setPrefs((p) => ({ ...p, pageWidth: v }))}
-            onOpenPronunciations={() => setPronOpen(true)}
+            onOpenPronunciations={() => {
+              setShowAppearance(false);
+              setPronOpen(true);
+            }}
+            onClose={() => setShowAppearance(false)}
           />
         </div>
       )}
@@ -2330,7 +2616,11 @@ export function ReaderView({ docId }: { docId: string }) {
       {selection && selAnchor && (
         <div
           className="fixed z-40 rounded-xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
-          style={{ left: selAnchor.x, top: Math.max(60, selAnchor.y - 8), transform: "translateY(-100%)" }}
+          style={{
+            left: selAnchor.x,
+            top: selAnchor.below ? selAnchor.y : Math.max(60, selAnchor.y),
+            transform: selAnchor.below ? "none" : "translateY(-100%)",
+          }}
           role="toolbar"
           aria-label="Highlight selection"
         >
@@ -2432,16 +2722,59 @@ export function ReaderView({ docId }: { docId: string }) {
           </div>
         )}
 
+      {activeOffScreen && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-32 z-30 flex justify-center px-4">
+          <button
+            type="button"
+            onClick={() => {
+              haptic();
+              resumeAutoScroll();
+              const el = articleRef.current?.querySelector(
+                `[data-idx="${activeSentenceIdx}"]`,
+              );
+              if (el) {
+                programmaticScrollUntil.current = Date.now() + 700;
+                const reduced = window.matchMedia(
+                  "(prefers-reduced-motion: reduce)",
+                ).matches;
+                el.scrollIntoView({
+                  behavior: reduced ? "auto" : "smooth",
+                  block: "center",
+                });
+                setActiveOffScreen(false);
+              }
+            }}
+            className="pointer-events-auto flex min-h-[40px] items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            Jump to playing sentence (#{activeSentenceIdx + 1})
+          </button>
+        </div>
+      )}
+
       {doc.originalAudioUrl && (
         <audio
           ref={origAudioRef}
           src={doc.originalAudioUrl}
           preload="metadata"
+          onWaiting={() => setOrigLoading(true)}
+          onCanPlay={() => {
+            setOrigLoading(false);
+            setOrigError(null);
+          }}
+          onPlaying={() => {
+            setOrigLoading(false);
+            setOrigError(null);
+          }}
           onPlay={() => setOrigIsPlaying(true)}
           onPause={() => setOrigIsPlaying(false)}
           onTimeUpdate={(e) => setOrigCurrentTime(e.currentTarget.currentTime)}
           onLoadedMetadata={(e) => setOrigDuration(e.currentTarget.duration)}
           onEnded={() => setOrigIsPlaying(false)}
+          onError={() => {
+            setOrigLoading(false);
+            setOrigIsPlaying(false);
+            setOrigError("Failed to load original audio.");
+          }}
         />
       )}
 
@@ -2449,6 +2782,8 @@ export function ReaderView({ docId }: { docId: string }) {
         <OriginalAudioPlayerBar
           doc={doc}
           isPlaying={origIsPlaying}
+          isLoading={origLoading}
+          error={origError}
           currentTime={origCurrentTime}
           duration={origDuration}
           speed={origSpeed}
@@ -2461,6 +2796,7 @@ export function ReaderView({ docId }: { docId: string }) {
           onToggleMute={toggleOrigMute}
           onSwitchToGemini={switchToGemini}
           onOpenNotes={() => openAi("notes")}
+          onDismissError={() => setOrigError(null)}
         />
       ) : (
         <PlayerBar player={player} doc={doc} onOpenAI={() => openAi("summary")} />

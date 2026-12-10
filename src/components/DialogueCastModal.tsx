@@ -47,16 +47,17 @@ export function DialogueCastModal({
   const [cloudVoices, setCloudVoices] = useState<VoiceInfo[]>(GEMINI_VOICES);
   const [localVoices, setLocalVoices] = useState<VoiceInfo[]>([]);
   const [deviceVoices, setDeviceVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
-    api
-      .voices()
-      .then((res) => {
+    Promise.all([api.voices(), api.settings().catch(() => null)])
+      .then(([res, s]) => {
         if (!active) return;
         if (res.voices?.length) setCloudVoices(res.voices);
         if (res.localVoices) setLocalVoices(res.localVoices);
+        if (s) setHasApiKey(s.hasApiKey);
       })
       .catch(() => {});
     if (isWebSpeechSupported()) {
@@ -258,7 +259,7 @@ export function DialogueCastModal({
                 role="switch"
                 aria-checked={isEnabled}
                 onClick={handleToggleEnabled}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   isEnabled ? "bg-purple-600 dark:bg-purple-500" : "bg-zinc-300 dark:bg-zinc-700"
                 }`}
               >
@@ -364,10 +365,17 @@ export function DialogueCastModal({
                                 })}
                               </optgroup>
                             )}
-                            <optgroup label="Gemini Cloud Voices">
+                            <optgroup
+                              label={
+                                hasApiKey === false
+                                  ? "Gemini Cloud Voices (Requires API key)"
+                                  : "Gemini Cloud Voices"
+                              }
+                            >
                               {cloudVoices.map((v) => (
                                 <option key={v.name} value={v.name}>
                                   {v.name} ({v.description})
+                                  {hasApiKey === false ? " (Requires API key)" : ""}
                                 </option>
                               ))}
                             </optgroup>
@@ -375,7 +383,7 @@ export function DialogueCastModal({
                         </div>
                         <VoicePreviewButton
                           voice={char.voice}
-                          className="h-8 w-8 shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                          iconOnly
                         />
                       </div>
                     </div>

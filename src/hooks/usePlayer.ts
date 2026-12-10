@@ -38,6 +38,8 @@ export interface UsePlayerOpts {
   filterSentence?: SentenceFilter;
   /** Fired when playback auto-falls-back to on-device speech (no API key). */
   onDeviceFallback?: () => void;
+  /** Optional SPA navigation callback for end-of-doc queue auto-advance. */
+  onNavigateDoc?: (docId: string) => void;
   /** Optional override for multi-character dialogue acting playback. Defaults to doc.dialogueActing.enabled. */
   dialogueActingEnabled?: boolean;
 }
@@ -173,6 +175,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
   const [loadingIdx, setLoadingIdx] = useState<number | null>(null);
   const [speed, setSpeedState] = useState(1);
   const [voice, setVoiceState] = useState("Kore");
+  const [isDeviceFallback, setIsDeviceFallback] = useState(false);
   const [stylePrompt, setStylePromptState] = useState("");
   const [clipProgress, setClipProgress] = useState(0);
   const [currentWord, setCurrentWord] = useState(-1);
@@ -188,10 +191,12 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
   const currentIdxRef = useRef(currentIdx);
   const speedRef = useRef(speed);
   const voiceRef = useRef(voice);
+  const deviceFallbackVoiceRef = useRef<string | null>(null);
   const styleRef = useRef(stylePrompt);
   const onProgressRef = useRef(opts.onProgress);
   const filterRef = useRef(opts.filterSentence);
   const onDeviceFallbackRef = useRef(opts.onDeviceFallback);
+  const onNavigateDocRef = useRef(opts.onNavigateDoc);
   const dialogueActingOptRef = useRef(opts.dialogueActingEnabled);
   const speechRef = useRef<WebSpeechPlayer | null>(null);
   const advanceRef = useRef<() => void>(() => {});
@@ -227,6 +232,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
   onProgressRef.current = opts.onProgress;
   filterRef.current = opts.filterSentence;
   onDeviceFallbackRef.current = opts.onDeviceFallback;
+  onNavigateDocRef.current = opts.onNavigateDoc;
   dialogueActingOptRef.current = opts.dialogueActingEnabled;
   sleepEndOfDocRef.current = sleepEndOfDoc;
 
@@ -422,10 +428,11 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       if (!d || idx < 0 || idx >= d.sentences.length) return;
       // A voice-audition preview must never overlap document audio.
       stopCloudPreview();
-      const audio = audioRef.current;
+      const audio = audioRef.current ?? getSharedAudio();
       if (audio) {
         try {
           audio.pause();
+          audio.removeAttribute("src");
         } catch {
           // ignore
         }
@@ -463,7 +470,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       }, 250);
       engine.speak(
         { idx, text },
-        deviceVoiceName(voiceRef.current),
+        deviceVoiceName(deviceFallbackVoiceRef.current ?? voiceRef.current),
         speedRef.current,
         loadMuted() ? 0 : loadVolume(),
         {
@@ -513,7 +520,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       );
       const op = ++opRef.current;
       // On-device engine: synthesize in the browser, never touching /api/tts.
-      if (isDeviceVoice(voiceRef.current)) {
+      if (isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current)) {
         if (!isWebSpeechSupported()) {
           setLoadingIdx(null);
           setStatus("error");
@@ -557,6 +564,15 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
             await audio.play();
           } catch (e) {
             if (e instanceof DOMException && e.name === "AbortError") return;
+            if (
+              (e instanceof DOMException || e instanceof Error) &&
+              e.name === "NotAllowedError"
+            ) {
+              setStatus("paused");
+              setError("Tap Play to start audio");
+              reportProgress(clamped);
+              return;
+            }
             throw e;
           }
           if (op !== opRef.current) {
@@ -580,14 +596,14 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
         // browser can speak, switch to the on-device engine and retry the
         // same sentence instead of surfacing an error.
         if (
-          !isDeviceVoice(voiceRef.current) &&
+          !isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current) &&
           isWebSpeechSupported() &&
           isDeviceFallbackError(e)
         ) {
           const fallback = await getDefaultDeviceVoice().catch(() => null);
           if (fallback && op === opRef.current) {
-            voiceRef.current = fallback;
-            setVoiceState(fallback);
+            deviceFallbackVoiceRef.current = fallback;
+            setIsDeviceFallback(true);
             setLoadingIdx(null);
             onDeviceFallbackRef.current?.();
             void goTo(clamped, autoplay);
@@ -613,7 +629,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
     // Device pause is in-place (speechSynthesis.pause()/resume()): the op
     // must stay unchanged so the utterance's onEnd still matches opRef and
     // advances to the next sentence after resume.
-    const device = isDeviceVoice(voiceRef.current);
+    const device = isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current);
     if (!device) opRef.current += 1;
     clearPendingPause();
     clearDeviceEstimate();
@@ -623,14 +639,14 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       reportProgress(currentIdxRef.current);
       return;
     }
-    const audio = audioRef.current;
+    const audio = audioRef.current ?? getSharedAudio();
     if (audio) audio.pause();
     setStatus((s) => (s === "playing" || s === "loading" ? "paused" : s));
     reportProgress(currentIdxRef.current);
   }, [reportProgress, clearPendingPause, clearDeviceEstimate]);
 
   const play = useCallback(() => {
-    if (isDeviceVoice(voiceRef.current)) {
+    if (isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current)) {
       // Cloud-audition preview off, but leave any paused utterance alone
       // so resume() below can continue it.
       stopCloudPreview();
@@ -645,7 +661,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       return;
     }
     stopVoicePreview();
-    const audio = audioRef.current;
+    const audio = audioRef.current ?? getSharedAudio();
     if (
       audio &&
       audio.src &&
@@ -707,7 +723,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
       clearPendingPause();
       // Device engine: utterances can't be scrubbed, so second-skips step
       // sentence-granular instead (forward/back one sentence).
-      if (isDeviceVoice(voiceRef.current)) {
+      if (isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current)) {
         const wasPlaying =
           statusRef.current === "playing" || statusRef.current === "loading";
         void goTo(currentIdxRef.current + (seconds >= 0 ? 1 : -1), wasPlaying);
@@ -729,6 +745,8 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
             : null;
         let idx = currentIdxRef.current;
         if (dur === null) {
+          setStatus("loading");
+          setLoadingIdx(idx);
           dur = await loadClipOnly(idx);
           if (op !== opRef.current) return;
         }
@@ -736,6 +754,8 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
         if (target < 0) {
           while (target < 0 && idx > 0) {
             idx -= 1;
+            setStatus("loading");
+            setLoadingIdx(idx);
             dur = await loadClipOnly(idx);
             if (op !== opRef.current) return;
             target += dur;
@@ -745,12 +765,15 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
           while (target >= dur && idx < d.sentences.length - 1) {
             target -= dur;
             idx += 1;
+            setStatus("loading");
+            setLoadingIdx(idx);
             dur = await loadClipOnly(idx);
             if (op !== opRef.current) return;
           }
           target = Math.min(Math.max(0, target), Math.max(0, dur - 0.05));
         }
         if (op !== opRef.current) return;
+        setLoadingIdx(null);
         try {
           audio.currentTime = target;
         } catch {
@@ -767,9 +790,12 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
           } catch {
             setStatus("paused");
           }
+        } else {
+          setStatus("paused");
         }
       } catch (e) {
         if (op !== opRef.current) return;
+        setLoadingIdx(null);
         setStatus("error");
         setError(e instanceof Error ? e.message : "Seek failed.");
       }
@@ -780,18 +806,23 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
   const setSpeed = useCallback((v: number) => {
     const c = clampSpeed(v);
     setSpeedState(c);
-    if (audioRef.current) audioRef.current.playbackRate = c;
+    const audio = audioRef.current ?? getSharedAudio();
+    if (audio) audio.playbackRate = c;
     // Device engine: the rate is fixed per utterance, so a change applies
     // from the next sentence (the engine clamps to its 0.5–2.5 range).
   }, []);
 
   const setVoice = useCallback(
     (v: string) => {
-      if (v === voiceRef.current) return;
-      const wasDevice = isDeviceVoice(voiceRef.current);
+      if (v === voiceRef.current && !deviceFallbackVoiceRef.current) return;
+      const wasDevice = isDeviceVoice(
+        deviceFallbackVoiceRef.current ?? voiceRef.current,
+      );
       const willDevice = isDeviceVoice(v);
       voiceRef.current = v;
+      deviceFallbackVoiceRef.current = null;
       setVoiceState(v);
+      setIsDeviceFallback(false);
       // Switching engines restarts the current sentence so the new voice
       // is heard immediately and the two engines never overlap. Same-engine
       // voice changes apply from the next sentence.
@@ -803,13 +834,23 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
           void goTo(currentIdxRef.current, true);
         } else {
           speechRef.current?.cancel();
-          const audio = audioRef.current;
+          const audio = audioRef.current ?? getSharedAudio();
           if (audio) {
             try {
               audio.pause();
+              audio.removeAttribute("src");
             } catch {
               // ignore
             }
+          }
+        }
+      } else if (statusRef.current !== "playing") {
+        const audio = audioRef.current ?? getSharedAudio();
+        if (audio) {
+          try {
+            audio.removeAttribute("src");
+          } catch {
+            // ignore
           }
         }
       }
@@ -880,7 +921,7 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
   const resync = useCallback(() => {
     // Device engine karaoke is driven by boundary events, not the audio
     // element (which may hold a stale cloud clip); nothing to resync.
-    if (isDeviceVoice(voiceRef.current)) return;
+    if (isDeviceVoice(deviceFallbackVoiceRef.current ?? voiceRef.current)) return;
     const audio = audioRef.current ?? getSharedAudio();
     if (!audio || !audio.src) return;
     const dur = audio.duration;
@@ -944,7 +985,11 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
           const nextItem = popNextQueueItem();
           if (nextItem) {
             clearSleep();
-            window.location.assign(`/reader/${nextItem.docId}?autoplay=1`);
+            if (onNavigateDocRef.current) {
+              onNavigateDocRef.current(nextItem.docId);
+            } else {
+              window.location.assign(`/reader/${nextItem.docId}?autoplay=1`);
+            }
             return;
           }
         }
@@ -1065,6 +1110,8 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
     } else {
       speechRef.current?.cancel();
       clearDeviceEstimate();
+      deviceFallbackVoiceRef.current = null;
+      setIsDeviceFallback(false);
       if (audio) {
         audio.pause();
         audio.removeAttribute("src");
@@ -1168,7 +1215,8 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
     speed,
     voice,
     /** True when the on-device engine is active (no /api/tts calls). */
-    isDeviceEngine: isDeviceVoice(voice),
+    isDeviceEngine: isDeviceFallback || isDeviceVoice(voice),
+    isDeviceFallback,
     stylePrompt,
     clipProgress,
     currentWord,

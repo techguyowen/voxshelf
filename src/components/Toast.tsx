@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -51,6 +52,79 @@ const KIND_STYLE: Record<ToastKind, { bar: string; icon: ReactNode }> = {
 };
 
 const AUTO_DISMISS_MS = 4200;
+const ERROR_DISMISS_MS = 8000;
+
+function ToastRow({
+  item,
+  onDismiss,
+}: {
+  item: ToastItem;
+  onDismiss: (id: number) => void;
+}) {
+  const duration = item.kind === "error" ? ERROR_DISMISS_MS : AUTO_DISMISS_MS;
+  const remainingRef = useRef(duration);
+  const startedAtRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const startTimer = useCallback(() => {
+    clearTimer();
+    if (remainingRef.current <= 0) {
+      onDismiss(item.id);
+      return;
+    }
+    startedAtRef.current = Date.now();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      onDismiss(item.id);
+    }, remainingRef.current);
+  }, [clearTimer, item.id, onDismiss]);
+
+  const pauseTimer = useCallback(() => {
+    if (timerRef.current === null) return;
+    clearTimer();
+    if (startedAtRef.current !== null) {
+      remainingRef.current = Math.max(
+        0,
+        remainingRef.current - (Date.now() - startedAtRef.current),
+      );
+      startedAtRef.current = null;
+    }
+  }, [clearTimer]);
+
+  useEffect(() => {
+    startTimer();
+    return clearTimer;
+  }, [startTimer, clearTimer]);
+
+  return (
+    <div
+      role="status"
+      onMouseEnter={pauseTimer}
+      onMouseLeave={startTimer}
+      onFocus={pauseTimer}
+      onBlur={startTimer}
+      className={`pointer-events-auto flex w-full max-w-sm items-center gap-2 rounded-xl border-l-4 ${KIND_STYLE[item.kind].bar} border-y border-r border-zinc-200 bg-white py-1.5 pl-3.5 pr-1.5 text-sm font-medium shadow-xl animate-fade-up dark:border-zinc-700 dark:bg-zinc-900`}
+    >
+      {KIND_STYLE[item.kind].icon}
+      <span className="min-w-0 flex-1 break-words">{item.message}</span>
+      <button
+        type="button"
+        onClick={() => onDismiss(item.id)}
+        aria-label="Dismiss notification"
+        className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
@@ -67,9 +141,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       idRef.current += 1;
       const id = idRef.current;
       setItems((list) => [...list.slice(-3), { id, kind, message: msg }]);
-      window.setTimeout(() => {
-        setItems((list) => list.filter((t) => t.id !== id));
-      }, AUTO_DISMISS_MS);
     },
     [],
   );
@@ -90,24 +161,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-28 z-[100] flex flex-col items-center gap-2 px-4 sm:bottom-8"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-[100] flex flex-col items-center gap-2 px-4 sm:bottom-10"
       >
         {items.map((t) => (
-          <div
-            key={t.id}
-            role="status"
-            className={`pointer-events-auto flex w-full max-w-sm items-center gap-2 rounded-xl border-l-4 ${KIND_STYLE[t.kind].bar} border-y border-r border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-medium shadow-xl animate-fade-up dark:border-zinc-700 dark:bg-zinc-900`}
-          >
-            {KIND_STYLE[t.kind].icon}
-            <span className="min-w-0 flex-1 break-words">{t.message}</span>
-            <button
-              onClick={() => dismiss(t.id)}
-              aria-label="Dismiss notification"
-              className="rounded p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-            >
-              <X size={14} />
-            </button>
-          </div>
+          <ToastRow key={t.id} item={t} onDismiss={dismiss} />
         ))}
       </div>
     </ToastContext.Provider>

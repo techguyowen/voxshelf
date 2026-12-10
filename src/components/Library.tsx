@@ -10,6 +10,7 @@ import {
   FolderPlus,
   Github,
   Globe,
+  Headphones,
   HelpCircle,
   LayoutGrid,
   Link2,
@@ -17,10 +18,15 @@ import {
   ListPlus,
   Loader2,
   Mic,
+  MoreHorizontal,
   Pencil,
+  Play,
   Plus,
   ScanLine,
   Search,
+  Settings,
+  Smartphone,
+  Sparkles,
   StickyNote,
   Trash2,
   X,
@@ -94,15 +100,22 @@ function progressPct(doc: DocumentSummary): number {
 
 function readingTimeBadge(doc: DocumentSummary): string {
   const speed = Number.isFinite(doc.speed) && doc.speed > 0 ? doc.speed : 1;
-  if (progressPct(doc) >= 100 || doc.wordCount <= 0) return "📖 Done";
+  if (progressPct(doc) >= 100 || doc.wordCount <= 0) return "Done";
   const frac =
     doc.sentenceCount > 1
       ? Math.min(1, Math.max(0, doc.progressSentenceIndex / (doc.sentenceCount - 1)))
       : 0;
   const wordsLeft = Math.round(doc.wordCount * (1 - frac));
-  if (wordsLeft <= 0) return "📖 Done";
-  return `📖 ${formatDuration(estimateSecondsLeft(wordsLeft, speed))} left @ ${speed.toFixed(1)}x`;
+  if (wordsLeft <= 0) return "Done";
+  return `${formatDuration(estimateSecondsLeft(wordsLeft, speed))} left @ ${speed.toFixed(1)}x`;
 }
+
+const SAMPLE_STORY_TITLE = "The Clockwork Lighthouse (Sample)";
+const SAMPLE_STORY_TEXT = `At the edge of the northern shoals stood a lighthouse built entirely of brass gears and salt-worn stone. Every dusk, Mara climbed the spiral stairs to wind the great mainspring before the fog rolled in.
+
+"Forty turns for a quiet sea," her grandfather had taught her, "and sixty when the wind sings through the ironwork."
+
+Tonight the wind was singing. As the lantern caught, a beam of warm amber swept across the black water, guiding the late mail packet safely past the reef. She leaned against the cool glass, listening to the steady tick of the clockwork below—a small, faithful heartbeat keeping watch over the dark.`;
 
 function toQueueItem(doc: DocumentSummary) {
   return {
@@ -126,7 +139,7 @@ function timeAgo(iso: string): string {
 }
 
 export function Library() {
-  const { openImport, openStats, openTutorial } = useUI();
+  const { openImport, openSettings, openStats, openTutorial, settingsRev } = useUI();
   const toast = useToast();
   const router = useRouter();
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
@@ -136,12 +149,29 @@ export function Library() {
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [tag, setTag] = useState("");
-  const [sort, setSort] = useState("updated");
+  const [sort, setSort] = useState(() => {
+    if (typeof window === "undefined") return "updated";
+    return localStorage.getItem("vs-library-sort") || "updated";
+  });
   const [showArchived, setShowArchived] = useState(false);
   const [view, setView] = useState<"grid" | "list">(() => {
     if (typeof window === "undefined") return "grid";
     return (localStorage.getItem("vs-library-view") as "grid" | "list") || "grid";
   });
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("voxshelf_zerokey_banner_dismissed") === "1";
+  });
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folder, setFolder] = useState("");
@@ -179,6 +209,39 @@ export function Library() {
   );
   const [libDragOver, setLibDragOver] = useState(false);
   const dragDepth = useRef(0);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .settings()
+      .then((s) => {
+        if (live) setHasKey(s.hasApiKey);
+      })
+      .catch(() => {
+        if (live) setHasKey(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [settingsRev]);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-card-menu]")) return;
+      setOpenMenuId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuId(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuId]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(q.trim()), 300);
@@ -242,8 +305,40 @@ export function Library() {
             summaries.push(summary);
           }
           if (summaries.length > 0) {
-            setDocs(summaries);
-            setTags([]);
+            const offlineTags = Array.from(
+              new Set(summaries.flatMap((d) => d.tags)),
+            ).sort((a, b) => a.localeCompare(b));
+            const needle = debouncedQ.toLowerCase();
+            const filteredOffline = summaries.filter((d) => {
+              if (!showArchived && d.isArchived) return false;
+              if (tag && !d.tags.includes(tag)) return false;
+              if (folder === "unfiled" && d.folderId !== null) return false;
+              if (folder && folder !== "unfiled" && d.folderId !== folder) {
+                return false;
+              }
+              if (needle) {
+                const hay = `${d.title} ${d.author ?? ""} ${d.tags.join(" ")}`.toLowerCase();
+                if (!hay.includes(needle)) return false;
+              }
+              return true;
+            });
+            filteredOffline.sort((a, b) => {
+              if (sort === "created") {
+                return b.createdAt.localeCompare(a.createdAt);
+              }
+              if (sort === "title") {
+                return a.title.localeCompare(b.title, undefined, {
+                  sensitivity: "base",
+                });
+              }
+              if (sort === "length-desc") return b.wordCount - a.wordCount;
+              if (sort === "length-asc") return a.wordCount - b.wordCount;
+              const aTime = a.progressUpdatedAt ?? a.updatedAt;
+              const bTime = b.progressUpdatedAt ?? b.updatedAt;
+              return bTime.localeCompare(aTime);
+            });
+            setDocs(filteredOffline);
+            setTags(offlineTags);
             setOfflineLib(true);
             setLoading(false);
             return;
@@ -341,29 +436,42 @@ export function Library() {
     }
   }
 
-  async function removeFromDevice(id: string) {
-    try {
-      await removeDocumentFromDevice(id);
-      await refreshDeviceMap();
-      toast.info("Removed from this device.");
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not remove download.");
-    }
+  function removeFromDevice(doc: DocumentSummary) {
+    setConfirmAction({
+      title: "Remove offline download",
+      message: `Remove "${doc.title}" from this device's offline storage? Your library document and server copy are kept.`,
+      confirmLabel: "Remove download",
+      onConfirm: async () => {
+        try {
+          await removeDocumentFromDevice(doc.id);
+          await refreshDeviceMap();
+          toast.info("Removed from this device.");
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : "Could not remove download.");
+        }
+      },
+    });
   }
 
-  async function removeDoc(id: string, title: string) {
-    if (!confirm(`Delete "${title}"? This removes the document, progress and bookmarks. Cached audio is kept.`)) {
-      return;
-    }
-    setBusyId(id);
-    try {
-      await api.deleteDocument(id);
-      setDocs((d) => d.filter((x) => x.id !== id));
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Delete failed.");
-    } finally {
-      setBusyId(null);
-    }
+  function removeDoc(id: string, title: string) {
+    setConfirmAction({
+      title: "Delete document",
+      message: `Delete "${title}"? This removes the document, progress, bookmarks, and any offline copy on this device. Cached audio is kept.`,
+      confirmLabel: "Delete",
+      onConfirm: async () => {
+        setBusyId(id);
+        try {
+          await api.deleteDocument(id);
+          await removeDocumentFromDevice(id).catch(() => {});
+          await refreshDeviceMap();
+          setDocs((d) => d.filter((x) => x.id !== id));
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : "Delete failed.");
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
   }
 
   async function toggleArchive(doc: DocumentSummary) {
@@ -400,17 +508,23 @@ export function Library() {
     }
   }
 
-  async function removeFolder(id: string, name: string) {
-    if (!confirm(`Delete folder "${name}"? Documents inside become unfiled.`)) return;
-    try {
-      await api.deleteFolder(id);
-      setFolders((list) => list.filter((f) => f.id !== id));
-      if (folder === id) setFolder("");
-      else void refreshFolders();
-      void refresh();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not delete folder.");
-    }
+  function removeFolder(id: string, name: string) {
+    setConfirmAction({
+      title: "Delete folder",
+      message: `Delete folder "${name}"? Documents inside become unfiled.`,
+      confirmLabel: "Delete folder",
+      onConfirm: async () => {
+        try {
+          await api.deleteFolder(id);
+          setFolders((list) => list.filter((f) => f.id !== id));
+          if (folder === id) setFolder("");
+          else void refreshFolders();
+          void refresh();
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : "Could not delete folder.");
+        }
+      },
+    });
   }
 
   async function moveDoc(doc: DocumentSummary, folderId: string | null) {
@@ -495,6 +609,7 @@ export function Library() {
       const ids = [...selected];
       await Promise.all(ids.map((id) => api.updateDocument(id, { folderId })));
       setSelected(new Set());
+      setSelectMode(false);
       await refresh();
       await refreshFolders();
       toast.success(`Moved ${ids.length} document${ids.length === 1 ? "" : "s"}.`);
@@ -524,32 +639,71 @@ export function Library() {
     }
   }
 
-  async function deleteSelected() {
+  function deleteSelected() {
     if (selected.size === 0 || batchBusy) return;
     const n = selected.size;
-    if (
-      !confirm(
-        `Delete ${n} document${n === 1 ? "" : "s"}? This removes documents, progress and bookmarks. Cached audio is kept.`,
-      )
-    ) {
-      return;
-    }
-    setBatchBusy(true);
+    setConfirmAction({
+      title: `Delete ${n} document${n === 1 ? "" : "s"}`,
+      message: `Delete ${n} document${n === 1 ? "" : "s"}? This removes documents, progress, bookmarks, and offline copies on this device. Cached audio is kept.`,
+      confirmLabel: `Delete ${n}`,
+      onConfirm: async () => {
+        setBatchBusy(true);
+        try {
+          const ids = [...selected];
+          const results = await Promise.allSettled(
+            ids.map((id) => api.deleteDocument(id)),
+          );
+          const removed = new Set(
+            ids.filter((_, i) => results[i].status === "fulfilled"),
+          );
+          await Promise.all(
+            [...removed].map((id) => removeDocumentFromDevice(id).catch(() => {})),
+          );
+          await refreshDeviceMap();
+          const failed = ids.length - removed.size;
+          setDocs((d) => d.filter((x) => !removed.has(x.id)));
+          setSelected(new Set());
+          setSelectMode(false);
+          if (failed > 0) toast.error(`${failed} of ${n} deletes failed.`);
+          else toast.success(`Deleted ${n} document${n === 1 ? "" : "s"}.`);
+        } finally {
+          setBatchBusy(false);
+        }
+      },
+    });
+  }
+
+  function selectAllVisible() {
+    setSelected(new Set(filtered.map((d) => d.id)));
+  }
+
+  function clearSelectedOnly() {
+    setSelected(new Set());
+  }
+
+  async function trySampleDocument() {
+    if (sampleBusy) return;
+    setSampleBusy(true);
     try {
-      const ids = [...selected];
-      const results = await Promise.allSettled(
-        ids.map((id) => api.deleteDocument(id)),
-      );
-      const removed = new Set(
-        ids.filter((_, i) => results[i].status === "fulfilled"),
-      );
-      const failed = ids.length - removed.size;
-      setDocs((d) => d.filter((x) => !removed.has(x.id)));
-      setSelected(new Set());
-      if (failed > 0) toast.error(`${failed} of ${n} deletes failed.`);
-      else toast.success(`Deleted ${n} document${n === 1 ? "" : "s"}.`);
-    } finally {
-      setBatchBusy(false);
+      const doc = await api.createDocument({
+        title: SAMPLE_STORY_TITLE,
+        text: SAMPLE_STORY_TEXT,
+        sourceType: "paste",
+        tags: ["sample"],
+      });
+      router.push(`/reader/${doc.id}`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not create sample document.");
+      setSampleBusy(false);
+    }
+  }
+
+  function dismissZeroKeyBanner() {
+    setBannerDismissed(true);
+    try {
+      localStorage.setItem("voxshelf_zerokey_banner_dismissed", "1");
+    } catch {
+      // ignore
     }
   }
 
@@ -601,7 +755,7 @@ export function Library() {
 
   return (
     <div
-      className={`relative ${selected.size > 0 ? "pb-28 pt-5" : "pt-5"}`}
+      className={`relative ${selectMode || selected.size > 0 ? "pb-28 pt-5" : "pt-5"}`}
       onDragEnter={(e) => {
         if (!hasFiles(e)) return;
         e.preventDefault();
@@ -621,7 +775,8 @@ export function Library() {
         e.preventDefault();
         dragDepth.current = 0;
         setLibDragOver(false);
-        if (e.dataTransfer.files?.length) openImport("upload");
+        const file = e.dataTransfer.files?.[0];
+        if (file) openImport("upload", file);
       }}
     >
       {libDragOver && (
@@ -700,61 +855,50 @@ export function Library() {
         </div>
       </div>
 
-      <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Folders">
-        <button
-          onClick={() => setFolder("")}
-          role="tab"
-          aria-selected={folder === ""}
-          className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-            folder === ""
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-              : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-          }`}
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+          role="tablist"
+          aria-label="Folders"
         >
-          All Documents
-        </button>
-        <button
-          onClick={() => setFolder(folder === "unfiled" ? "" : "unfiled")}
-          role="tab"
-          aria-selected={folder === "unfiled"}
-          className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-            folder === "unfiled"
-              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-              : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-          }`}
-        >
-          Unfiled
-        </button>
-        <button
-          onClick={() => setOnDeviceOnly((v) => !v)}
-          role="tab"
-          aria-selected={onDeviceOnly}
-          className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
-            onDeviceOnly
-              ? "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-zinc-950"
-              : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-          }`}
-          title="Show only books stored on this device"
-        >
-          📱 On Device
-          {onDeviceCount > 0 && (
-            <span className="opacity-70">({onDeviceCount})</span>
-          )}
-        </button>
-        {folders.map((f) => (
-          <span
-            key={f.id}
-            className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-full py-0.5 pl-3 pr-1 text-xs font-medium ${
-              folder === f.id
+          <button
+            type="button"
+            onClick={() => setFolder("")}
+            role="tab"
+            aria-selected={folder === ""}
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+              folder === ""
                 ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
                 : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
             }`}
           >
+            All Documents
+          </button>
+          <button
+            type="button"
+            onClick={() => setFolder(folder === "unfiled" ? "" : "unfiled")}
+            role="tab"
+            aria-selected={folder === "unfiled"}
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+              folder === "unfiled"
+                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+            }`}
+          >
+            Unfiled
+          </button>
+          {folders.map((f) => (
             <button
+              key={f.id}
+              type="button"
               onClick={() => setFolder(folder === f.id ? "" : f.id)}
               role="tab"
               aria-selected={folder === f.id}
-              className="flex items-center gap-1.5 py-1"
+              className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+                folder === f.id
+                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                  : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+              }`}
             >
               <FolderIcon size={13} style={{ color: f.color || undefined }} />
               {f.name}
@@ -762,17 +906,42 @@ export function Library() {
                 <span className="opacity-60">({f.documentCount})</span>
               )}
             </button>
-            <button
-              onClick={() => void removeFolder(f.id, f.name)}
-              className="rounded-full p-1 opacity-50 hover:bg-red-100 hover:text-red-600 hover:opacity-100 dark:hover:bg-red-950"
-              title={`Delete folder "${f.name}"`}
-              aria-label={`Delete folder "${f.name}"`}
-            >
-              <X size={12} />
-            </button>
-          </span>
-        ))}
+          ))}
+        </div>
         <button
+          type="button"
+          onClick={() => setOnDeviceOnly((v) => !v)}
+          aria-pressed={onDeviceOnly}
+          className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
+            onDeviceOnly
+              ? "bg-emerald-600 text-white dark:bg-emerald-500 dark:text-zinc-950"
+              : "bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+          }`}
+          title="Show only books stored on this device"
+        >
+          <Smartphone size={13} />
+          On Device
+          {onDeviceCount > 0 && (
+            <span className="opacity-70">({onDeviceCount})</span>
+          )}
+        </button>
+        {folder && folder !== "unfiled" && folders.some((f) => f.id === folder) && (
+          <button
+            type="button"
+            onClick={() => {
+              const active = folders.find((f) => f.id === folder);
+              if (active) removeFolder(active.id, active.name);
+            }}
+            className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/50"
+            aria-label={`Delete folder "${folders.find((f) => f.id === folder)?.name ?? ""}"`}
+            title="Delete selected folder"
+          >
+            <Trash2 size={13} />
+            <span>Delete folder</span>
+          </button>
+        )}
+        <button
+          type="button"
           onClick={() => setFolderModal(true)}
           className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-dashed border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-500 hover:border-emerald-500 hover:text-emerald-700 dark:border-zinc-700 dark:text-zinc-400 dark:hover:text-emerald-400"
         >
@@ -806,10 +975,18 @@ export function Library() {
             </button>
           )}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={sort}
-            onChange={(e) => setSort(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setSort(next);
+              try {
+                localStorage.setItem("vs-library-sort", next);
+              } catch {
+                // ignore
+              }
+            }}
             className="min-h-[44px] rounded-lg border border-zinc-300 px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
             aria-label="Sort"
           >
@@ -820,7 +997,10 @@ export function Library() {
             <option value="length-asc">Length (Shortest first)</option>
           </select>
           <button
+            type="button"
             onClick={() => setShowArchived((v) => !v)}
+            aria-pressed={showArchived}
+            aria-label="Show archived documents"
             className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium ${
               showArchived
                 ? "border-emerald-500 text-emerald-700 dark:text-emerald-400"
@@ -833,23 +1013,27 @@ export function Library() {
           </button>
           {unreadDocs.length > 0 && (
             <button
+              type="button"
               onClick={playUnread}
               className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500 px-3.5 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
               title={`Queue ${Math.min(10, unreadDocs.length)} unread document${Math.min(10, unreadDocs.length) === 1 ? "" : "s"} and start listening`}
             >
-              <span aria-hidden="true">▶️</span>
+              <Play size={15} />
               <span>Play Unread</span>
             </button>
           )}
           <button
+            type="button"
             onClick={() => setBatchStudioOpen(true)}
+            aria-label="Batch Audiobooks"
             className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3.5 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             title="Convert multiple books into audiobooks"
           >
-            <span aria-hidden="true">🎧</span>
+            <Headphones size={15} />
             <span className="hidden sm:inline">Batch Audiobooks</span>
           </button>
           <button
+            type="button"
             onClick={() => openImport()}
             className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
             title="Import document (I)"
@@ -860,6 +1044,36 @@ export function Library() {
           </button>
         </div>
       </div>
+
+      {hasKey === false && !bannerDismissed && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-200">
+          <div className="flex min-w-0 items-center gap-2">
+            <Sparkles size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              <strong>Local / zero-key mode ready:</strong> read, listen with device/local TTS, and scan offline without an API key. Add a Gemini key anytime for 30 AI voices &amp; study tools.
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={openSettings}
+              className="flex min-h-[44px] items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 font-semibold text-emerald-800 hover:bg-emerald-100 sm:min-h-0 sm:py-1.5 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950"
+            >
+              <Settings size={13} />
+              Open Settings
+            </button>
+            <button
+              type="button"
+              onClick={dismissZeroKeyBanner}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-emerald-700 hover:bg-emerald-100 sm:min-h-[32px] sm:min-w-[32px] dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              aria-label="Dismiss local mode notice"
+              title="Dismiss"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {offlineLib && (
         <div className="mb-3 rounded-lg bg-amber-100 px-3 py-2 text-xs font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
@@ -927,19 +1141,37 @@ export function Library() {
           </div>
         ) : onDeviceOnly ? (
           <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-zinc-300 px-4 py-14 text-center dark:border-zinc-700">
-            <div className="text-3xl">📱</div>
+            <Smartphone size={32} className="text-zinc-400" />
             <div>
               <p className="font-semibold">No books on this device yet</p>
               <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-                Use “📱 Download to Device” on any book to read and listen
+                Use “Download to Device” on any book to read and listen
                 with no network connection.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setOnDeviceOnly(false)}
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+              className="min-h-[44px] rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
             >
               Show all documents
+            </button>
+          </div>
+        ) : showArchived ? (
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-zinc-300 px-4 py-14 text-center dark:border-zinc-700">
+            <Archive size={32} className="text-zinc-400" />
+            <div>
+              <p className="font-semibold">No archived documents</p>
+              <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+                Documents you archive will appear here.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowArchived(false)}
+              className="min-h-[44px] rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+            >
+              Back to library
             </button>
           </div>
         ) : (
@@ -953,16 +1185,27 @@ export function Library() {
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
+                type="button"
                 onClick={() => openImport()}
-                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
               >
                 <Plus size={16} /> Import something
               </button>
               <button
-                onClick={openTutorial}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                type="button"
+                onClick={() => void trySampleDocument()}
+                disabled={sampleBusy}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
               >
-                📖 Quickstart Guide
+                {sampleBusy ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                Try sample document
+              </button>
+              <button
+                type="button"
+                onClick={openTutorial}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <BookOpen size={16} /> Quickstart Guide
               </button>
             </div>
           </div>
@@ -1107,84 +1350,85 @@ export function Library() {
                   <div className="mt-1.5">
                     {deviceProg[doc.id] ? (
                       <span
-                        className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-sky-800 dark:bg-sky-950/70 dark:text-sky-300"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-sky-800 dark:bg-sky-950/70 dark:text-sky-300"
                         aria-live="polite"
                       >
                         <Loader2 size={11} className="animate-spin" />
-                        📱 {deviceProg[doc.id].done.toLocaleString()}/
+                        <Smartphone size={11} />
+                        {deviceProg[doc.id].done.toLocaleString()}/
                         {deviceProg[doc.id].total.toLocaleString()} clips (
                         {formatBytes(deviceProg[doc.id].bytes)})
                       </span>
                     ) : deviceMap[doc.id] ? (
                       <button
-                        onClick={() => void removeFromDevice(doc.id)}
-                        className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900"
+                        type="button"
+                        onClick={() => removeFromDevice(doc)}
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200 sm:min-h-0 sm:py-0.5 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-900"
                         title={`Saved on this device (${formatBytes(deviceMap[doc.id].bytes)}) — click to remove`}
                       >
-                        📱 On Device ({formatBytes(deviceMap[doc.id].bytes)}) ·{" "}
+                        <Smartphone size={11} />
+                        On Device ({formatBytes(deviceMap[doc.id].bytes)}) ·{" "}
                         <X size={11} />
                       </button>
                     ) : (
                       <button
+                        type="button"
                         onClick={() => void downloadToDevice(doc)}
                         disabled={offlineLib}
-                        className="inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 hover:bg-sky-100 hover:text-sky-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-sky-950 dark:hover:text-sky-300"
+                        className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-zinc-100 px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:bg-sky-100 hover:text-sky-800 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0 sm:py-0.5 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-sky-950 dark:hover:text-sky-300"
                         title={
                           offlineLib
                             ? "Reconnect to download this book to the device"
                             : "Download book + audio to this device"
                         }
                       >
-                        📱 Download to Device
+                        <Smartphone size={11} />
+                        Download to Device
                       </button>
                     )}
                   </div>
                 </div>
                 <div
-                  className={`mt-3 flex items-center gap-1 sm:mt-0 ${
+                  className={`mt-3 flex flex-wrap items-center gap-1 sm:mt-0 ${
                     view === "grid" ? "border-t border-zinc-100 pt-2 dark:border-zinc-800" : "shrink-0 sm:border-0 sm:pt-0"
                   }`}
                 >
                   <button
+                    type="button"
                     onClick={() => router.push(`/reader/${doc.id}`)}
                     className="flex min-h-[44px] items-center rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
                   >
                     {pct > 0 && pct < 100 ? "Resume" : pct >= 100 ? "Replay" : "Read"}
                   </button>
-                  <select
-                    value={doc.folderId || ""}
-                    onChange={(e) => void moveDoc(doc, e.target.value || null)}
-                    disabled={busyId === doc.id}
-                    className="max-w-28 min-h-[44px] rounded-lg border border-zinc-200 px-1 py-1.5 text-xs text-zinc-500 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
-                    title="Move to folder"
-                    aria-label={`Move "${doc.title}" to folder`}
-                  >
-                    <option value="">Unfiled</option>
-                    {folders.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
+                  {folders.length > 0 && (
+                    <select
+                      value={doc.folderId || ""}
+                      onChange={(e) => void moveDoc(doc, e.target.value || null)}
+                      disabled={busyId === doc.id}
+                      className="max-w-28 min-h-[44px] rounded-lg border border-zinc-200 px-1 py-1.5 text-xs text-zinc-500 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+                      title="Move to folder"
+                      aria-label={`Move "${doc.title}" to folder`}
+                    >
+                      <option value="">Unfiled</option>
+                      {folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <button
+                    type="button"
                     onClick={() => openEdit(doc)}
                     disabled={busyId === doc.id}
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                    title="✏️ Edit Details"
+                    title="Edit details"
                     aria-label={`Edit details for "${doc.title}"`}
                   >
                     <Pencil size={16} />
                   </button>
                   <button
-                    onClick={() => setPrerenderDoc(doc)}
-                    disabled={busyId === doc.id}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-amber-100 hover:text-amber-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-amber-950 dark:hover:text-amber-300"
-                    title="Pre-render full audio"
-                    aria-label={`Pre-render full audio for "${doc.title}"`}
-                  >
-                    <Zap size={16} />
-                  </button>
-                  <button
+                    type="button"
                     onClick={() => queueDoc(doc)}
                     disabled={busyId === doc.id}
                     className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 disabled:opacity-50 ${
@@ -1198,34 +1442,82 @@ export function Library() {
                   >
                     <ListPlus size={16} />
                   </button>
-                  <button
-                    onClick={() => void exportDoc(doc, "txt")}
-                    disabled={busyId === doc.id}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                    title="Export as .txt"
-                  >
-                    <Download size={16} />
-                  </button>
-                  <button
-                    onClick={() => void toggleArchive(doc)}
-                    disabled={busyId === doc.id}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
-                    title={doc.isArchived ? "Unarchive" : "Archive"}
-                  >
-                    <Archive size={16} />
-                  </button>
-                  <button
-                    onClick={() => void removeDoc(doc.id, doc.title)}
-                    disabled={busyId === doc.id}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-red-100 hover:text-red-600 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-red-950 dark:hover:text-red-400"
-                    title="Delete"
-                  >
-                    {busyId === doc.id ? (
-                      <Loader2 size={16} className="animate-spin" />
-                    ) : (
-                      <Trash2 size={16} />
+                  <div className="relative" data-card-menu>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenMenuId((cur) => (cur === doc.id ? null : doc.id))
+                      }
+                      disabled={busyId === doc.id}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenuId === doc.id}
+                      aria-label={`More actions for "${doc.title}"`}
+                      title="More actions"
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                    >
+                      {busyId === doc.id ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <MoreHorizontal size={16} />
+                      )}
+                    </button>
+                    {openMenuId === doc.id && (
+                      <div
+                        role="menu"
+                        aria-label={`Actions for "${doc.title}"`}
+                        className="absolute right-0 bottom-full z-30 mb-1 w-48 overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            setPrerenderDoc(doc);
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-2 px-3 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          <Zap size={15} className="text-amber-600 dark:text-amber-400" />
+                          Pre-render audio
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            void exportDoc(doc, "txt");
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-2 px-3 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          <Download size={15} />
+                          Export as .txt
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            void toggleArchive(doc);
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-2 px-3 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          <Archive size={15} />
+                          {doc.isArchived ? "Unarchive" : "Archive"}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            removeDoc(doc.id, doc.title);
+                          }}
+                          className="flex min-h-[44px] w-full items-center gap-2 px-3 text-left text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                        >
+                          <Trash2 size={15} />
+                          Delete
+                        </button>
+                      </div>
                     )}
-                  </button>
+                  </div>
                 </div>
               </article>
             );
@@ -1309,7 +1601,7 @@ export function Library() {
       )}
 
       {editDoc && (
-        <Modal title="✏️ Edit Details" onClose={() => setEditDoc(null)}>
+        <Modal title="Edit Details" onClose={() => setEditDoc(null)}>
           <div className="space-y-4">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
@@ -1386,7 +1678,7 @@ export function Library() {
         />
       )}
 
-      {selected.size > 0 && (
+      {(selectMode || selected.size > 0) && (
         <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
           <div
             className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-white/95 px-3 py-2 shadow-xl backdrop-blur animate-fade-up dark:border-zinc-700 dark:bg-zinc-900/95"
@@ -1396,11 +1688,25 @@ export function Library() {
             <span className="rounded-full bg-zinc-900 px-2.5 py-1 text-xs font-semibold tabular-nums text-white dark:bg-zinc-100 dark:text-zinc-900">
               {selected.size} selected
             </span>
+            <button
+              type="button"
+              onClick={
+                selected.size > 0 && selected.size >= filtered.length
+                  ? clearSelectedOnly
+                  : selectAllVisible
+              }
+              disabled={batchBusy || filtered.length === 0}
+              className="flex min-h-[44px] items-center gap-1 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {selected.size > 0 && selected.size >= filtered.length
+                ? "Clear"
+                : "Select all"}
+            </button>
             <label className="flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800">
               <FolderIcon size={14} />
               <select
                 value=""
-                disabled={batchBusy}
+                disabled={batchBusy || selected.size === 0}
                 onChange={(e) => {
                   void moveSelected(e.target.value || null);
                   e.target.value = "";
@@ -1420,8 +1726,9 @@ export function Library() {
               </select>
             </label>
             <button
+              type="button"
               onClick={() => void exportSelected()}
-              disabled={batchBusy}
+              disabled={batchBusy || selected.size === 0}
               className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               {batchBusy ? (
@@ -1432,22 +1739,25 @@ export function Library() {
               Export Selected (.json)
             </button>
             <button
+              type="button"
               onClick={queueSelected}
-              disabled={batchBusy}
+              disabled={batchBusy || selected.size === 0}
               className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <ListPlus size={14} />
               Queue Selected
             </button>
             <button
-              onClick={() => void deleteSelected()}
-              disabled={batchBusy}
+              type="button"
+              onClick={deleteSelected}
+              disabled={batchBusy || selected.size === 0}
               className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/50"
             >
               <Trash2 size={14} />
               Delete Selected
             </button>
             <button
+              type="button"
               onClick={cancelSelection}
               className="flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
               aria-label="Cancel selection"
@@ -1457,6 +1767,48 @@ export function Library() {
             </button>
           </div>
         </div>
+      )}
+
+      {confirmAction && (
+        <Modal
+          title={confirmAction.title}
+          onClose={() => {
+            if (!confirmBusy) setConfirmAction(null);
+          }}
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-zinc-600 dark:text-zinc-300">
+              {confirmAction.message}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                disabled={confirmBusy}
+                className="min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  try {
+                    await confirmAction.onConfirm();
+                    setConfirmAction(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {confirmBusy && <Loader2 size={14} className="animate-spin" />}
+                {confirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

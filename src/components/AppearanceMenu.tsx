@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenText, Check, Eclipse, Laptop, Moon, Sparkles, Sun } from "lucide-react";
+import { BookOpenText, Check, Eclipse, Laptop, Moon, Sparkles, Sun, X } from "lucide-react";
 import {
   DEFAULT_PARAGRAPH_PAUSE_MS,
   DEFAULT_SENTENCE_PAUSE_MS,
@@ -148,7 +148,7 @@ function Toggle({
       aria-checked={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${
         on ? "bg-emerald-600 dark:bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-700"
       }`}
     >
@@ -175,6 +175,7 @@ export function AppearanceMenu({
   pageWidth,
   onPageWidth,
   onOpenPronunciations,
+  onClose,
 }: {
   prefs: AppearancePrefs;
   onChange: (next: AppearancePrefs) => void;
@@ -189,16 +190,29 @@ export function AppearanceMenu({
   pageWidth: ReaderPageWidth;
   onPageWidth: (v: ReaderPageWidth) => void;
   onOpenPronunciations?: () => void;
+  onClose?: () => void;
 }) {
   const { mode, setMode } = useTheme();
   const set = (patch: Partial<AppearancePrefs>) => onChange({ ...prefs, ...patch });
 
   return (
     <div className="grid grid-cols-1 gap-4 rounded-xl border border-zinc-200 bg-white p-4 animate-fade-up sm:grid-cols-2 dark:border-zinc-800 dark:bg-zinc-900">
+      {onClose && (
+        <div className="flex items-center justify-between border-b border-zinc-200 pb-2.5 sm:col-span-2 dark:border-zinc-800">
+          <h2 className="text-sm font-semibold">Reading Appearance</h2>
+          <button
+            onClick={onClose}
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            aria-label="Close appearance menu"
+          >
+            <X size={18} />
+          </button>
+        </div>
+      )}
       <div>
         <p className="mb-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">App Theme</p>
         <div
-          className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800"
+          className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800"
           role="group"
           aria-label="App theme"
         >
@@ -255,7 +269,7 @@ export function AppearanceMenu({
         <p className="mb-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
           Cursor / Highlight Color
         </p>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-0.5">
           {CURSOR_COLORS.map((c) => (
             <button
               key={c.id}
@@ -263,14 +277,18 @@ export function AppearanceMenu({
               title={c.label}
               aria-label={`${c.label} cursor`}
               aria-pressed={prefs.cursorColor === c.id}
-              className={`flex h-8 w-8 items-center justify-center rounded-full border-2 transition-transform ${
-                prefs.cursorColor === c.id
-                  ? "border-zinc-900 scale-110 dark:border-white"
-                  : "border-transparent hover:scale-105"
-              }`}
-              style={{ backgroundColor: c.swatch }}
+              className="group flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
-              {prefs.cursorColor === c.id && <Check size={14} className="text-zinc-900" />}
+              <span
+                className={`flex h-8 w-8 items-center justify-center rounded-full border-2 transition-transform ${
+                  prefs.cursorColor === c.id
+                    ? "scale-110 border-zinc-900 dark:border-white"
+                    : "border-transparent group-hover:scale-105"
+                }`}
+                style={{ backgroundColor: c.swatch }}
+              >
+                {prefs.cursorColor === c.id && <Check size={14} className="text-zinc-900" />}
+              </span>
             </button>
           ))}
         </div>

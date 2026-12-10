@@ -1,7 +1,8 @@
 "use client";
 
 import { ListOrdered, X } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { useFocusTrap } from "@/lib/focusTrap";
 import { chapterStatus, detectChapters } from "@/lib/toc";
 import type { Sentence } from "@/lib/types";
 
@@ -41,6 +42,9 @@ export function TOCDrawer({
   onJump: (sentenceIdx: number) => void;
 }) {
   const chapters = useMemo(() => detectChapters(sentences), [sentences]);
+  const drawerRef = useRef<HTMLElement>(null);
+
+  useFocusTrap(open, drawerRef);
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +69,11 @@ export function TOCDrawer({
         onClick={onClose}
         aria-hidden="true"
       />
-      <aside className="absolute bottom-0 right-0 top-0 flex w-full max-w-sm flex-col bg-white shadow-2xl animate-slide-in-right dark:bg-zinc-950">
+      <aside
+        ref={drawerRef}
+        tabIndex={-1}
+        className="absolute bottom-0 right-0 top-0 flex w-full max-w-sm flex-col bg-white shadow-2xl outline-none animate-slide-in-right dark:bg-zinc-950"
+      >
         <div className="flex items-center gap-2.5 border-b border-zinc-200 px-4 py-3.5 dark:border-zinc-800">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-lg dark:bg-emerald-950">
             <span role="img" aria-label="Table of contents">

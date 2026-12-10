@@ -18,7 +18,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api, formatBytes } from "@/lib/client";
 import { formatChars, formatUsd } from "@/lib/pricing";
 import type {
@@ -38,7 +38,17 @@ import { useToast } from "./Toast";
 import { VoicePreviewButton } from "./VoicePreviewButton";
 
 const inputCls =
-  "w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900";
+  "w-full rounded-lg border border-zinc-300 px-3 py-2 text-base sm:text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900";
+
+type SettingsTab = "speech" | "servers" | "sync" | "data" | "about";
+
+const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+  { id: "speech", label: "Speech & Models" },
+  { id: "servers", label: "API & Local Servers" },
+  { id: "sync", label: "Library Sync" },
+  { id: "data", label: "Cache & Data" },
+  { id: "about", label: "Pricing & About" },
+];
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -116,6 +126,7 @@ function ModelSelector({
   const [custom, setCustom] = useState(false);
   const autoCustomDone = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const labelId = useId();
 
   const selected = models.find((m) => m.id === value);
 
@@ -186,7 +197,7 @@ function ModelSelector({
   return (
     <div>
       <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+        <span id={labelId} className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
           {label}
         </span>
         <button
@@ -208,6 +219,7 @@ function ModelSelector({
           onChange={(e) => onChange(e.target.value)}
           placeholder="e.g. tunedModels/my-fine-tune"
           className={inputCls}
+          aria-labelledby={labelId}
           spellCheck={false}
           autoComplete="off"
         />
@@ -216,8 +228,9 @@ function ModelSelector({
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
-            className={`${inputCls} flex items-center justify-between gap-2 text-left`}
+            className={`${inputCls} flex min-h-[44px] items-center justify-between gap-2 text-left`}
             aria-expanded={open}
+            aria-labelledby={labelId}
           >
             <span className="flex min-w-0 flex-wrap items-center gap-1.5">
               {loading && models.length === 0 ? (
@@ -401,8 +414,8 @@ function SyncSection() {
 
   return (
     <div className="space-y-3">
-      <div className="flex gap-2">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+        <div className="relative min-w-0 flex-1">
           <Server
             size={16}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
@@ -412,7 +425,7 @@ function SyncSection() {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="http://192.168.1.10:48291"
-            className={`${inputCls} pl-9`}
+            className={`${inputCls} min-h-[44px] pl-9`}
             autoComplete="off"
             spellCheck={false}
             aria-label="Sync server URL"
@@ -421,7 +434,7 @@ function SyncSection() {
         <button
           onClick={syncNow}
           disabled={syncing || !status?.serverUrl}
-          className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
         >
           {syncing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           Sync now
@@ -601,8 +614,9 @@ export function SettingsModal({
   const [ollamaUrl, setOllamaUrl] = useState("");
   const [localLlmUrl, setLocalLlmUrl] = useState("");
   const [localTtsUrl, setLocalTtsUrl] = useState("");
-  const [localServersOpen, setLocalServersOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<SettingsTab>("speech");
   const [redetecting, setRedetecting] = useState(false);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [modelLists, setModelLists] = useState<ModelsResponse | null>(null);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -611,6 +625,7 @@ export function SettingsModal({
   const [pronOpen, setPronOpen] = useState(false);
   const [pronCount, setPronCount] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const geminiKeyId = useId();
   const toast = useToast();
 
   useEffect(() => {
@@ -715,15 +730,6 @@ export function SettingsModal({
     setRedetecting(true);
     setModelsError(null);
     try {
-      const updated = await api.updateSettings({
-        ollamaUrl,
-        localLlmUrl,
-        localTtsUrl,
-      });
-      setSettings(updated);
-      setOllamaUrl(updated.ollamaUrl);
-      setLocalLlmUrl(updated.localLlmUrl);
-      setLocalTtsUrl(updated.localTtsUrl);
       const [m, v, h] = await Promise.all([
         api.models(keyTouched && apiKey.trim() ? apiKey : undefined),
         api.voices().catch(() => null),
@@ -736,11 +742,19 @@ export function SettingsModal({
         setLocalVoices(v.localVoices ?? []);
       }
       if (h) setHealth(h);
-      onSaved();
-      toast.success("Local servers re-detected.");
+      const urlsChanged =
+        settings !== null &&
+        (ollamaUrl !== (settings.ollamaUrl ?? "") ||
+          localLlmUrl !== (settings.localLlmUrl ?? "") ||
+          localTtsUrl !== (settings.localTtsUrl ?? ""));
+      toast.success(
+        urlsChanged
+          ? "Probed saved endpoints. Click Save settings to apply edited URLs."
+          : "Local server status refreshed.",
+      );
     } catch (e) {
       const message =
-        e instanceof Error ? e.message : "Failed to re-detect local servers.";
+        e instanceof Error ? e.message : "Failed to test local servers.";
       toast.error(message);
     } finally {
       setRedetecting(false);
@@ -792,11 +806,12 @@ export function SettingsModal({
   }
 
   async function clearCache() {
-    if (!confirm("Delete all cached audio? Sentences will be re-synthesized on next play.")) return;
     setClearing(true);
     try {
       await api.clearCache();
       setStats(await api.cacheStats());
+      setConfirmClearCache(false);
+      toast.success("Audio cache cleared.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to clear cache.");
     } finally {
@@ -834,9 +849,21 @@ export function SettingsModal({
   const voiceListed =
     localVoices.some((v) => (v.id || v.name) === voice) ||
     cloudVoices.some((v) => v.name === voice);
+  const hasApiKey = Boolean(settings?.hasApiKey);
+  const isDirty = Boolean(
+    settings &&
+      (voice !== settings.defaultVoice ||
+        speed !== settings.defaultSpeed ||
+        ttsModel !== settings.ttsModel ||
+        textModel !== settings.textModel ||
+        ollamaUrl !== (settings.ollamaUrl ?? "") ||
+        localLlmUrl !== (settings.localLlmUrl ?? "") ||
+        localTtsUrl !== (settings.localTtsUrl ?? "") ||
+        keyTouched),
+  );
 
   return (
-    <Modal title="Settings" onClose={onClose}>
+    <Modal title="Settings" onClose={onClose} wide>
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-10 text-sm text-zinc-500">
           <Loader2 className="animate-spin" size={18} /> Loading…
@@ -850,528 +877,644 @@ export function SettingsModal({
             </div>
           )}
 
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles size={16} className="text-emerald-600 dark:text-emerald-400" />
-                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
-                  Free Local AI &amp; Speech Status
-                </h3>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200">
-                <CheckCircle2 size={11} /> Ready Offline
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-emerald-900/80 dark:text-emerald-200/80">
-              Built-in offline NLP and local speech work out of the box with zero API cost.
-            </p>
-            <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
-              <div className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-zinc-900/70">
-                <span className="text-zinc-600 dark:text-zinc-300">Built-in Offline NLP</span>
-                <span className="flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  {builtinActive ? "Active" : "Unavailable"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-zinc-900/70">
-                <span className="text-zinc-600 dark:text-zinc-300">Local WAV TTS</span>
-                <span
-                  className={`flex items-center gap-1 font-semibold ${
-                    localTtsActive
-                      ? "text-emerald-700 dark:text-emerald-400"
-                      : "text-zinc-500 dark:text-zinc-400"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      localTtsActive ? "bg-emerald-500" : "bg-zinc-400"
-                    }`}
-                  />
-                  {localTtsActive ? localTtsEngine : "Browser only"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-zinc-900/70">
-                <span className="text-zinc-600 dark:text-zinc-300">Ollama</span>
-                <span
-                  className={`flex items-center gap-1 font-semibold ${
-                    ollamaOnline
-                      ? "text-emerald-700 dark:text-emerald-400"
-                      : "text-zinc-500 dark:text-zinc-400"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      ollamaOnline ? "bg-emerald-500" : "bg-zinc-400"
-                    }`}
-                  />
-                  {ollamaOnline ? "Online" : "Offline"}
-                </span>
-              </div>
-              <div className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-zinc-900/70">
-                <span className="text-zinc-600 dark:text-zinc-300">Local OpenAI LLM</span>
-                <span
-                  className={`flex items-center gap-1 font-semibold ${
-                    localLlmOnline
-                      ? "text-emerald-700 dark:text-emerald-400"
-                      : "text-zinc-500 dark:text-zinc-400"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      localLlmOnline ? "bg-emerald-500" : "bg-zinc-400"
-                    }`}
-                  />
-                  {localLlmOnline ? "Online" : "Offline"}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <Section title="Gemini API key (optional)">
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <KeyRound
-                  size={16}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
-                />
-                <input
-                  type={showKey ? "text" : "password"}
-                  value={keyTouched ? apiKey : settings?.hasApiKey ? "••••••••••••••••" : ""}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    setKeyTouched(true);
-                    setKeyStatus(null);
-                  }}
-                  placeholder="AIza…"
-                  className={`${inputCls} pl-9 pr-10`}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <button
-                  onClick={() => setShowKey((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                  aria-label={showKey ? "Hide key" : "Show key"}
-                >
-                  {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
+          <div
+            role="tablist"
+            aria-label="Settings categories"
+            className="flex gap-1 overflow-x-auto border-b border-zinc-200 pb-2 dark:border-zinc-800"
+          >
+            {SETTINGS_TABS.map((t) => (
               <button
-                onClick={testKey}
-                disabled={testingKey}
-                className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
-              >
-                {testingKey ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <KeyRound size={14} />
-                )}
-                Test Key
-              </button>
-            </div>
-            {keyStatus && (
-              <div
-                role="status"
-                className={`rounded-lg px-3 py-2 text-xs font-medium ${
-                  keyStatus.ok
-                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                    : "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300"
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === t.id}
+                onClick={() => setActiveTab(t.id)}
+                className={`min-h-[44px] whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                  activeTab === t.id
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
                 }`}
               >
-                {keyStatus.message}
-              </div>
-            )}
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {settings?.serverKeyConfigured
-                ? "A server-side GEMINI_API_KEY is configured; a key saved here overrides it. "
-                : "Optional — free local NLP and local WAV voices work out of the box. Add a key (free at aistudio.google.com/apikey) only for Gemini cloud voices and multimodal Vision/Audio upgrades. "}
-              Saving an empty key clears the override.
-            </p>
-          </Section>
+                {t.label}
+              </button>
+            ))}
+          </div>
 
-          <Section title="Defaults">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                  Default voice
-                </span>
-                <div className="flex gap-2">
-                  <select
-                    value={voice}
-                    onChange={(e) => setVoice(e.target.value)}
-                    className={`${inputCls} min-h-[44px] flex-1`}
-                    aria-label="Default voice"
+          {activeTab === "speech" && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={16} className="text-emerald-600 dark:text-emerald-400" />
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
+                      Free Local AI &amp; Speech Status
+                    </h3>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200">
+                    <CheckCircle2 size={11} /> Ready Offline
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-emerald-900/80 dark:text-emerald-200/80">
+                  Built-in offline NLP and local speech work out of the box with zero API cost. Click a local server row to configure.
+                </p>
+                <div className="mt-2.5 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                  <div className="flex min-h-[44px] items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-zinc-900/70">
+                    <span className="text-zinc-600 dark:text-zinc-300">Built-in Offline NLP</span>
+                    <span className="flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      {builtinActive ? "Active" : "Unavailable"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("servers")}
+                    className="flex min-h-[44px] items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-left transition hover:bg-white dark:bg-zinc-900/70 dark:hover:bg-zinc-900"
+                    title="Configure Local WAV TTS in API & Local Servers"
                   >
-                    {!voiceListed && <option value={voice}>{voice}</option>}
-                    {localVoices.length > 0 && (
-                      <optgroup label="Free Local WAV Voices (Offline)">
-                        {localVoices.map((v) => {
-                          const val = v.id || v.name;
-                          return (
-                            <option key={val} value={val}>
+                    <span className="text-zinc-600 dark:text-zinc-300">Local WAV TTS</span>
+                    <span
+                      className={`flex items-center gap-1 font-semibold ${
+                        localTtsActive
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-zinc-500 dark:text-zinc-400"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          localTtsActive ? "bg-emerald-500" : "bg-zinc-400"
+                        }`}
+                      />
+                      {localTtsActive ? localTtsEngine : "Browser only"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("servers")}
+                    className="flex min-h-[44px] items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-left transition hover:bg-white dark:bg-zinc-900/70 dark:hover:bg-zinc-900"
+                    title="Configure Ollama in API & Local Servers"
+                  >
+                    <span className="text-zinc-600 dark:text-zinc-300">Ollama</span>
+                    <span
+                      className={`flex items-center gap-1 font-semibold ${
+                        ollamaOnline
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-zinc-500 dark:text-zinc-400"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          ollamaOnline ? "bg-emerald-500" : "bg-zinc-400"
+                        }`}
+                      />
+                      {ollamaOnline ? "Online" : "Offline"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("servers")}
+                    className="flex min-h-[44px] items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-left transition hover:bg-white dark:bg-zinc-900/70 dark:hover:bg-zinc-900"
+                    title="Configure Local OpenAI LLM in API & Local Servers"
+                  >
+                    <span className="text-zinc-600 dark:text-zinc-300">Local OpenAI LLM</span>
+                    <span
+                      className={`flex items-center gap-1 font-semibold ${
+                        localLlmOnline
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : "text-zinc-500 dark:text-zinc-400"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          localLlmOnline ? "bg-emerald-500" : "bg-zinc-400"
+                        }`}
+                      />
+                      {localLlmOnline ? "Online" : "Offline"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <Section title="Defaults">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="default-voice-select"
+                      className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                    >
+                      Default voice
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        id="default-voice-select"
+                        value={voice}
+                        onChange={(e) => setVoice(e.target.value)}
+                        className={`${inputCls} min-h-[44px] flex-1`}
+                      >
+                        {!voiceListed && <option value={voice}>{voice}</option>}
+                        {localVoices.length > 0 && (
+                          <optgroup label="Free Local WAV Voices (Offline)">
+                            {localVoices.map((v) => {
+                              const val = v.id || v.name;
+                              return (
+                                <option key={val} value={val}>
+                                  {v.name}
+                                  {v.description ? ` · ${v.description}` : ""}
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
+                        <optgroup
+                          label={
+                            !hasApiKey
+                              ? "Gemini Cloud Voices (Requires API key)"
+                              : "Gemini Cloud Voices"
+                          }
+                        >
+                          {cloudVoices.map((v) => (
+                            <option key={v.name} value={v.name}>
                               {v.name}
                               {v.description ? ` · ${v.description}` : ""}
+                              {!hasApiKey ? " (Requires API key)" : ""}
                             </option>
-                          );
-                        })}
-                      </optgroup>
-                    )}
-                    <optgroup label="Gemini Cloud Voices">
-                      {cloudVoices.map((v) => (
-                        <option key={v.name} value={v.name}>
-                          {v.name}
-                          {v.description ? ` · ${v.description}` : ""}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                  <VoicePreviewButton voice={voice} />
-                </div>
-              </div>
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                  Default speed: {speed.toFixed(1)}×
-                </span>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={4.5}
-                  step={0.1}
-                  value={speed}
-                  onChange={(e) => setSpeed(Number(e.target.value))}
-                  className="w-full"
-                />
-              </label>
-            </div>
-          </Section>
-
-          <Section title="Models">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={fetchModels}
-                disabled={modelsLoading}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
-              >
-                {modelsLoading ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <RefreshCw size={14} />
-                )}
-                🔄 Fetch Live Models
-              </button>
-              {modelLists && (
-                <span
-                  className={`flex items-center gap-1.5 text-[11px] ${
-                    modelLists.live
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-zinc-500 dark:text-zinc-400"
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-1.5 w-1.5 rounded-full ${
-                      modelLists.live ? "bg-emerald-500" : "bg-zinc-400"
-                    }`}
-                  />
-                  {modelLists.live
-                    ? `Live from Gemini API (${modelLists.ttsModels.length + modelLists.textModels.length} models)`
-                    : "Free local models + curated Gemini defaults"}
-                </span>
-              )}
-            </div>
-            {modelsError && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                Live lookup failed ({modelsError}); showing local &amp; curated defaults.
-              </p>
-            )}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <ModelSelector
-                label="TTS model"
-                value={ttsModel}
-                onChange={setTtsModel}
-                models={modelLists?.ttsModels ?? []}
-                loading={modelsLoading}
-              />
-              <ModelSelector
-                label="Text / vision model"
-                value={textModel}
-                onChange={setTextModel}
-                models={modelLists?.textModels ?? []}
-                loading={modelsLoading}
-              />
-            </div>
-
-            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800">
-              <button
-                type="button"
-                onClick={() => setLocalServersOpen((v) => !v)}
-                aria-expanded={localServersOpen}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-50 dark:text-zinc-200 dark:hover:bg-zinc-900/60"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Server size={14} className="text-zinc-400" />
-                  Local Model Servers (Optional)
-                </span>
-                <ChevronDown
-                  size={15}
-                  className={`text-zinc-400 transition-transform ${localServersOpen ? "rotate-180" : ""}`}
-                />
-              </button>
-              {localServersOpen && (
-                <div className="space-y-3 border-t border-zinc-200 p-3 dark:border-zinc-800">
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    <label className="block">
-                      <span className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                        Ollama URL
-                      </span>
-                      <input
-                        type="url"
-                        value={ollamaUrl}
-                        onChange={(e) => setOllamaUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:11434"
-                        className={inputCls}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                        Local OpenAI LLM URL
-                      </span>
-                      <input
-                        type="url"
-                        value={localLlmUrl}
-                        onChange={(e) => setLocalLlmUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:1234/v1"
-                        className={inputCls}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                        Local TTS URL (Kokoro)
-                      </span>
-                      <input
-                        type="url"
-                        value={localTtsUrl}
-                        onChange={(e) => setLocalTtsUrl(e.target.value)}
-                        placeholder="http://127.0.0.1:8880"
-                        className={inputCls}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />
-                    </label>
+                          ))}
+                        </optgroup>
+                      </select>
+                      <VoicePreviewButton voice={voice} />
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                      Leave defaults or point to custom local ports, then re-detect.
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                      Default speed: {speed.toFixed(1)}×
                     </span>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={4.5}
+                      step={0.1}
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                      className="mt-2 w-full"
+                    />
+                  </label>
+                </div>
+              </Section>
+
+              <Section title="Models">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={fetchModels}
+                    disabled={modelsLoading}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    {modelsLoading ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={14} />
+                    )}
+                    🔄 Fetch Live Models
+                  </button>
+                  {modelLists && (
+                    <span
+                      className={`flex items-center gap-1.5 text-[11px] ${
+                        modelLists.live
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-zinc-500 dark:text-zinc-400"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-1.5 w-1.5 rounded-full ${
+                          modelLists.live ? "bg-emerald-500" : "bg-zinc-400"
+                        }`}
+                      />
+                      {modelLists.live
+                        ? `Live from Gemini API (${modelLists.ttsModels.length + modelLists.textModels.length} models)`
+                        : "Free local models + curated Gemini defaults"}
+                    </span>
+                  )}
+                </div>
+                {modelsError && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    Live lookup failed ({modelsError}); showing local &amp; curated defaults.
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <ModelSelector
+                    label="TTS model"
+                    value={ttsModel}
+                    onChange={setTtsModel}
+                    models={modelLists?.ttsModels ?? []}
+                    loading={modelsLoading}
+                  />
+                  <ModelSelector
+                    label="Text / vision model"
+                    value={textModel}
+                    onChange={setTextModel}
+                    models={modelLists?.textModels ?? []}
+                    loading={modelsLoading}
+                  />
+                </div>
+              </Section>
+
+              <Section title="Pronunciation Dictionary">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Configure custom phonetic replacements for names, acronyms, and technical terms.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPronOpen(true)}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                >
+                  <BookOpenText size={16} />
+                  Manage Rules
+                  {pronCount !== null && pronCount > 0 && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                      {pronCount}
+                    </span>
+                  )}
+                </button>
+                {pronCount !== null && pronCount > 0 && (
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    {pronCount} phonetic rule{pronCount === 1 ? "" : "s"} active
+                  </p>
+                )}
+              </Section>
+            </div>
+          )}
+
+          {activeTab === "servers" && (
+            <div className="space-y-5">
+              <Section title="Gemini API key (optional)">
+                <label
+                  htmlFor={geminiKeyId}
+                  className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                >
+                  Gemini API key
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <div className="relative min-w-[200px] flex-1">
+                    <KeyRound
+                      size={16}
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
+                    />
+                    <input
+                      id={geminiKeyId}
+                      type={showKey ? "text" : "password"}
+                      value={keyTouched ? apiKey : settings?.hasApiKey ? "••••••••••••••••" : ""}
+                      onChange={(e) => {
+                        setApiKey(e.target.value);
+                        setKeyTouched(true);
+                        setKeyStatus(null);
+                      }}
+                      placeholder="AIza…"
+                      className={`${inputCls} min-h-[44px] pl-9 pr-11`}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
                     <button
                       type="button"
-                      onClick={() => void redetectLocalServers()}
-                      disabled={redetecting}
-                      className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                      onClick={() => setShowKey((v) => !v)}
+                      className="absolute right-1 top-1/2 flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                      aria-label={showKey ? "Hide key" : "Show key"}
                     >
-                      {redetecting ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <RefreshCw size={13} />
-                      )}
-                      Re-detect Local Servers
+                      {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={testKey}
+                    disabled={testingKey}
+                    className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    {testingKey ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <KeyRound size={14} />
+                    )}
+                    Test Key
+                  </button>
+                  {(settings?.hasApiKey || (keyTouched && apiKey.length > 0)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiKey("");
+                        setKeyTouched(true);
+                        setKeyStatus({
+                          ok: true,
+                          message: "Key override cleared — click Save settings to apply.",
+                        });
+                      }}
+                      className="min-h-[44px] shrink-0 rounded-lg border border-zinc-300 px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    >
+                      Clear key override
+                    </button>
+                  )}
                 </div>
-              )}
-            </div>
-          </Section>
-
-          <Section title="Library sync">
-            <SyncSection />
-          </Section>
-
-          <Section title="Pronunciation Dictionary">
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Configure custom phonetic replacements for names, acronyms, and technical terms.
-            </p>
-            <button
-              onClick={() => setPronOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-            >
-              <BookOpenText size={16} />
-              Manage Rules
-              {pronCount !== null && pronCount > 0 && (
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold tabular-nums text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
-                  {pronCount}
-                </span>
-              )}
-            </button>
-            {pronCount !== null && pronCount > 0 && (
-              <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                {pronCount} phonetic rule{pronCount === 1 ? "" : "s"} active
-              </p>
-            )}
-          </Section>
-
-          <Section title="Audio cache">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2.5 text-sm dark:border-zinc-800">
-              <span className="text-zinc-600 dark:text-zinc-300">
-                {stats ? (
-                  <>
-                    <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      {stats.entries.toLocaleString()}
-                    </strong>{" "}
-                    clips · {formatBytes(stats.bytes)}
-                  </>
-                ) : (
-                  "—"
+                {keyStatus && (
+                  <div
+                    role="status"
+                    className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                      keyStatus.ok
+                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        : "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300"
+                    }`}
+                  >
+                    {keyStatus.message}
+                  </div>
                 )}
-              </span>
-              <button
-                onClick={clearCache}
-                disabled={clearing}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
-              >
-                {clearing ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Trash2 size={14} />
-                )}
-                Clear cache
-              </button>
-            </div>
-          </Section>
-
-          <Section title="💰 Cost & pricing transparency">
-            <div className="space-y-2 rounded-lg border border-zinc-200 px-3 py-2.5 text-sm dark:border-zinc-800">
-              <p className="text-zinc-700 dark:text-zinc-300">
-                <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-                  Gemini Free Tier:
-                </strong>{" "}
-                free up to standard rate limits (15 RPM / 1M TPM) — plenty
-                for everyday listening.
-              </p>
-              <p className="text-zinc-700 dark:text-zinc-300">
-                <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-                  Paid Tier:
-                </strong>{" "}
-                TTS ~$0.02 per 100k characters (a full novel is only a few
-                cents!). Text/OCR ~$0.075 / 1M tokens.
-              </p>
-              <p className="text-zinc-700 dark:text-zinc-300">
-                <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
-                  Value:
-                </strong>{" "}
-                Commercial TTS subscriptions often cost $100–$250/year, while
-                VoxShelf with your Gemini API key is essentially free or pennies per month.
-              </p>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-lg bg-zinc-100 px-2 py-2.5 dark:bg-zinc-800/70">
-                <p className="text-base font-bold tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {stats ? formatChars(stats.servedChars ?? 0) : "—"}
-                </p>
-                <p className="mt-0.5 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
-                  chars synthesized
-                </p>
-              </div>
-              <div className="rounded-lg bg-zinc-100 px-2 py-2.5 dark:bg-zinc-800/70">
-                <p className="text-base font-bold tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {stats ? formatUsd(stats.estimatedCostUsd ?? 0) : "—"}
-                </p>
-                <p className="mt-0.5 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
-                  est. cost spent
-                </p>
-              </div>
-              <div className="rounded-lg bg-emerald-100 px-2 py-2.5 dark:bg-emerald-950/60">
-                <p className="text-base font-bold tabular-nums text-emerald-800 dark:text-emerald-300">
-                  {stats ? formatUsd(stats.estimatedSavedUsd ?? 0) : "—"}
-                </p>
-                <p className="mt-0.5 text-[11px] leading-tight text-emerald-700 dark:text-emerald-400">
-                  saved by caching
-                </p>
-              </div>
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Every repeat play is served from your local disk cache instead of
-              a billable API call, so re-listening is always free.
-            </p>
-          </Section>
-
-          <Section title="Data export / import">
-            <div className="flex flex-wrap gap-2">
-              <a
-                href="/api/data/export"
-                className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-              >
-                Export library (.json)
-              </a>
-              <button
-                onClick={() => fileRef.current?.click()}
-                disabled={importing}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
-              >
-                {importing && <Loader2 size={14} className="animate-spin" />}
-                Import backup…
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void onImportFile(f);
-                }}
-              />
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Exports documents, reading progress and bookmarks. Audio cache is
-              not included (it rebuilds on demand).
-            </p>
-          </Section>
-
-          <Section title="About & Open Source">
-            <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/50">
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  VoxShelf v{health?.version || APP_VERSION}
-                </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Free and open source · Licensed under GNU AGPLv3
+                  {settings?.serverKeyConfigured
+                    ? "A server-side GEMINI_API_KEY is configured; a key saved here overrides it."
+                    : "Optional — free local NLP and local WAV voices work out of the box. Add a key (free at aistudio.google.com/apikey) only for Gemini cloud voices and multimodal Vision/Audio upgrades."}
                 </p>
-              </div>
-              <a
-                href="https://github.com/techguyowen/voxshelf"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 self-start rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 sm:self-auto dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                <Github size={14} />
-                GitHub Repository
-              </a>
-            </div>
-          </Section>
+              </Section>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            {savedTick && (
-              <span className="flex items-center gap-1 text-sm text-emerald-600 dark:text-emerald-400">
-                <Check size={15} /> Saved
-              </span>
-            )}
-            <button
-              onClick={onClose}
-              className="rounded-lg px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={save}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-            >
-              {saving && <Loader2 size={15} className="animate-spin" />}
-              Save settings
-            </button>
+              <Section title="Local Model Servers (Optional)">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                      Ollama URL
+                    </span>
+                    <input
+                      type="url"
+                      value={ollamaUrl}
+                      onChange={(e) => setOllamaUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:11434"
+                      className={`${inputCls} min-h-[44px]`}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                      Local OpenAI LLM URL
+                    </span>
+                    <input
+                      type="url"
+                      value={localLlmUrl}
+                      onChange={(e) => setLocalLlmUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:1234/v1"
+                      className={`${inputCls} min-h-[44px]`}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                      Local TTS URL (Kokoro)
+                    </span>
+                    <input
+                      type="url"
+                      value={localTtsUrl}
+                      onChange={(e) => setLocalTtsUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:8880"
+                      className={`${inputCls} min-h-[44px]`}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </label>
+                </div>
+                <div className="rounded-lg bg-zinc-50 p-3 text-xs text-zinc-600 dark:bg-zinc-800/50 dark:text-zinc-300">
+                  <p className="font-semibold text-zinc-800 dark:text-zinc-200">Quick Setup Hints</p>
+                  <ul className="mt-1 list-disc space-y-1 pl-4">
+                    <li>
+                      <strong>Ollama:</strong> run <code className="font-mono">ollama serve</code> (default <code className="font-mono">http://127.0.0.1:11434</code>) and pull a model like <code className="font-mono">llama3.2</code>.
+                    </li>
+                    <li>
+                      <strong>Kokoro TTS:</strong> run Kokoro-FastAPI on <code className="font-mono">http://127.0.0.1:8880</code> (OpenAI-compatible <code className="font-mono">/v1/audio/speech</code>).
+                    </li>
+                  </ul>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Test active endpoints without saving, or click Save settings below to persist URL edits.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void redetectLocalServers()}
+                    disabled={redetecting}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    {redetecting ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={13} />
+                    )}
+                    Test Connection
+                  </button>
+                </div>
+              </Section>
+            </div>
+          )}
+
+          {activeTab === "sync" && (
+            <Section title="Library sync">
+              <SyncSection />
+            </Section>
+          )}
+
+          {activeTab === "data" && (
+            <div className="space-y-5">
+              <Section title="Audio cache">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2.5 text-sm dark:border-zinc-800">
+                  <span className="text-zinc-600 dark:text-zinc-300">
+                    {stats ? (
+                      <>
+                        <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {stats.entries.toLocaleString()}
+                        </strong>{" "}
+                        clips · {formatBytes(stats.bytes)}
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </span>
+                  {confirmClearCache ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-red-600 dark:text-red-400">
+                        Delete all cached audio?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void clearCache()}
+                        disabled={clearing}
+                        className="flex min-h-[44px] items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {clearing && <Loader2 size={13} className="animate-spin" />}
+                        Confirm Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearCache(false)}
+                        className="min-h-[44px] rounded-lg px-2.5 text-xs font-medium text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearCache(true)}
+                      disabled={clearing}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                    >
+                      <Trash2 size={14} />
+                      Clear cache
+                    </button>
+                  )}
+                </div>
+              </Section>
+
+              <Section title="Data export / import">
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href="/api/data/export"
+                    className="flex min-h-[44px] items-center rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    Export library (.json)
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={importing}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    {importing && <Loader2 size={14} className="animate-spin" />}
+                    Import backup…
+                  </button>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onImportFile(f);
+                    }}
+                  />
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Exports documents, reading progress and bookmarks. Audio cache is
+                  not included (it rebuilds on demand).
+                </p>
+              </Section>
+            </div>
+          )}
+
+          {activeTab === "about" && (
+            <div className="space-y-5">
+              <Section title="💰 Cost & pricing transparency">
+                <div className="space-y-2 rounded-lg border border-zinc-200 px-3 py-2.5 text-sm dark:border-zinc-800">
+                  <p className="text-zinc-700 dark:text-zinc-300">
+                    <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      Gemini Free Tier:
+                    </strong>{" "}
+                    free up to standard rate limits (15 RPM / 1M TPM) — plenty
+                    for everyday listening.
+                  </p>
+                  <p className="text-zinc-700 dark:text-zinc-300">
+                    <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      Paid Tier:
+                    </strong>{" "}
+                    TTS ~$0.02 per 100k characters (a full novel is only a few
+                    cents!). Text/OCR ~$0.075 / 1M tokens.
+                  </p>
+                  <p className="text-zinc-700 dark:text-zinc-300">
+                    <strong className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      Value:
+                    </strong>{" "}
+                    Commercial TTS subscriptions often cost $100–$250/year, while
+                    VoxShelf with your Gemini API key is essentially free or pennies per month.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 text-center sm:grid-cols-3">
+                  <div className="rounded-lg bg-zinc-100 px-2 py-2.5 dark:bg-zinc-800/70">
+                    <p className="text-base font-bold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {stats ? formatChars(stats.servedChars ?? 0) : "—"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                      chars synthesized
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-zinc-100 px-2 py-2.5 dark:bg-zinc-800/70">
+                    <p className="text-base font-bold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {stats ? formatUsd(stats.estimatedCostUsd ?? 0) : "—"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400">
+                      est. cost spent
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-emerald-100 px-2 py-2.5 dark:bg-emerald-950/60">
+                    <p className="text-base font-bold tabular-nums text-emerald-800 dark:text-emerald-300">
+                      {stats ? formatUsd(stats.estimatedSavedUsd ?? 0) : "—"}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-tight text-emerald-700 dark:text-emerald-400">
+                      saved by caching
+                    </p>
+                  </div>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Every repeat play is served from your local disk cache instead of
+                  a billable API call, so re-listening is always free.
+                </p>
+              </Section>
+
+              <Section title="About & Open Source">
+                <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900/50">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      VoxShelf v{health?.version || APP_VERSION}
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Free and open source · Licensed under GNU AGPLv3
+                    </p>
+                  </div>
+                  <a
+                    href="https://github.com/techguyowen/voxshelf"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 self-start rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 sm:self-auto dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <Github size={14} />
+                    GitHub Repository
+                  </a>
+                </div>
+              </Section>
+            </div>
+          )}
+
+          <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900/95">
+            <div className="text-xs">
+              {isDirty ? (
+                <span className="font-medium text-amber-600 dark:text-amber-400">
+                  Unsaved changes
+                </span>
+              ) : savedTick ? (
+                <span className="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                  <Check size={15} /> Saved
+                </span>
+              ) : null}
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={save}
+                disabled={saving}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+              >
+                {saving && <Loader2 size={15} className="animate-spin" />}
+                Save settings
+              </button>
+            </div>
           </div>
         </div>
       )}

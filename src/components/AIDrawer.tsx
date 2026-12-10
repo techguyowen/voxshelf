@@ -25,14 +25,16 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   buildAnkiTsv,
   buildObsidianHighlightsMarkdown,
   downloadTextFile,
   safeFilename,
 } from "@/lib/client";
+import { useFocusTrap } from "@/lib/focusTrap";
 import { buildMasterStudyGuideMarkdown } from "@/lib/studyGuide";
 import { useToast } from "./Toast";
 import type {
@@ -66,6 +68,36 @@ const SUGGESTED_QUESTIONS = [
   "Explain this in simple terms",
   "List main arguments",
 ];
+
+type ActiveEngineLabel = "Offline NLP" | "Ollama" | "Local LLM" | "Gemini";
+
+async function postJsonWithSignal<T>(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let message = `Request failed (HTTP ${res.status})`;
+    try {
+      const parsed = (await res.json()) as { error?: string };
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // keep default
+    }
+    throw new ApiError(message, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
 
 export function AIDrawer({
   open,
@@ -114,21 +146,71 @@ export function AIDrawer({
     actionItems?: string[] | null;
   } | null>(null);
   const [notesBusy, setNotesBusy] = useState(false);
+  const [engineLabel, setEngineLabel] = useState<ActiveEngineLabel>("Offline NLP");
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
+
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const tabRefs = useRef<Partial<Record<DrawerTab, HTMLButtonElement | null>>>({});
+  const notesAbortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const explainAbortRef = useRef<AbortController | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const quizAbortRef = useRef<AbortController | null>(null);
+  const podcastAbortRef = useRef<AbortController | null>(null);
+
+  useFocusTrap(open, drawerRef);
+
+  const abortAllPending = useCallback(() => {
+    notesAbortRef.current?.abort();
+    summaryAbortRef.current?.abort();
+    explainAbortRef.current?.abort();
+    chatAbortRef.current?.abort();
+    quizAbortRef.current?.abort();
+    podcastAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    api
+      .settings()
+      .then((s) => {
+        if (!active) return;
+        const m = s.textModel || "";
+        if (m.startsWith("ollama:")) setEngineLabel("Ollama");
+        else if (m.startsWith("local:")) setEngineLabel("Local LLM");
+        else if (m.startsWith("builtin:")) setEngineLabel("Offline NLP");
+        else if (s.hasApiKey) setEngineLabel("Gemini");
+        else setEngineLabel("Offline NLP");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   const effectiveNotes = doc.audioNotes || generatedNotes;
 
   async function generateNotes() {
+    notesAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    notesAbortRef.current = ctrl;
     setNotesBusy(true);
     setError(null);
     try {
-      const summaryText = await api.summarize({ documentId: doc.id, length: "detailed" });
+      const summaryText = await postJsonWithSignal<{ summary: string }>(
+        "/api/ai/summary",
+        { documentId: doc.id, length: "detailed" },
+        ctrl.signal,
+      );
       const prompt =
         "Extract 4-6 concise key takeaways and 3-5 concrete action items or practical takeaways from this document. " +
         "Format as Markdown with headings '### Key Points' and '### Action Items' followed by bullet lists.";
-      const chatRes = await api.chat({
-        documentId: doc.id,
-        userQuestion: prompt,
-      });
+      const chatRes = await postJsonWithSignal<{ answer: string }>(
+        "/api/ai/chat",
+        { documentId: doc.id, userQuestion: prompt },
+        ctrl.signal,
+      );
 
       const lines = chatRes.answer.split("\n");
       const keyPoints: string[] = [];
@@ -158,7 +240,7 @@ export function AIDrawer({
         notes: chatRes.answer,
         keyPoints: keyPoints.length > 0 ? keyPoints : [
           "Core arguments and insights from the document",
-          "Synthesized key ideas generated with Gemini",
+          "Synthesized key ideas from document analysis",
         ],
         actionItems: actionItems.length > 0 ? actionItems : [
           "Review summary and core ideas",
@@ -166,6 +248,7 @@ export function AIDrawer({
         ],
       });
     } catch (e) {
+      if (isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Failed to generate notes.");
     } finally {
       setNotesBusy(false);
@@ -388,10 +471,14 @@ export function AIDrawer({
   }, [open]);
 
   useEffect(() => {
+    abortAllPending();
     setSummary("");
     setExplanation("");
     setError(null);
     setMessages([]);
+    setFailedQuestion(null);
+    setGeneratedNotes(null);
+    setCheckedActions({});
     setQuiz(null);
     setAnswers({});
     setCardIdx(0);
@@ -401,7 +488,16 @@ export function AIDrawer({
     setActiveEpisode(null);
     audioRef.current?.pause();
     setListeningIdx(null);
-  }, [doc.id]);
+  }, [doc.id, abortAllPending]);
+
+  useEffect(() => {
+    if (!open) return;
+    tabRefs.current[tab]?.scrollIntoView({
+      behavior: "smooth",
+      inline: "nearest",
+      block: "nearest",
+    });
+  }, [tab, open]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -409,10 +505,11 @@ export function AIDrawer({
 
   useEffect(() => {
     return () => {
+      abortAllPending();
       audioRef.current?.pause();
       audioRef.current = null;
     };
-  }, []);
+  }, [abortAllPending]);
 
   // When the user selects new text while the drawer is open, switch to Explain.
   useEffect(() => {
@@ -435,15 +532,20 @@ export function AIDrawer({
   }, [tab, doc.id]);
 
   async function generateSummary() {
+    summaryAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    summaryAbortRef.current = ctrl;
     setSummaryBusy(true);
     setError(null);
     try {
-      const out = await api.summarize({
-        documentId: doc.id,
-        length: summaryLen,
-      });
+      const out = await postJsonWithSignal<{ summary: string }>(
+        "/api/ai/summary",
+        { documentId: doc.id, length: summaryLen },
+        ctrl.signal,
+      );
       setSummary(out.summary);
     } catch (e) {
+      if (isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Summary failed.");
     } finally {
       setSummaryBusy(false);
@@ -452,34 +554,52 @@ export function AIDrawer({
 
   async function explain() {
     if (!selection) return;
+    explainAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    explainAbortRef.current = ctrl;
     setExplainBusy(true);
     setError(null);
     try {
-      const out = await api.explain(selection.text, selection.context);
+      const out = await postJsonWithSignal<{ explanation: string }>(
+        "/api/ai/explain",
+        { selection: selection.text, context: selection.context },
+        ctrl.signal,
+      );
       setExplanation(out.explanation);
     } catch (e) {
+      if (isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Explanation failed.");
     } finally {
       setExplainBusy(false);
     }
   }
 
-  async function sendChat(question?: string) {
+  async function sendChat(question?: string, retryFromFailed = false) {
     const q = (question ?? chatInput).trim();
     if (!q || chatBusy) return;
-    setChatInput("");
+    chatAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    chatAbortRef.current = ctrl;
+    if (!retryFromFailed) setChatInput("");
     setError(null);
-    const next: ChatMessage[] = [...messages, { role: "user" as const, content: q }];
-    setMessages(next);
+    setFailedQuestion(null);
+    const baseMessages = retryFromFailed ? messages : [...messages, { role: "user" as const, content: q }];
+    if (!retryFromFailed) setMessages(baseMessages);
     setChatBusy(true);
     try {
-      const out = await api.chat({
-        documentId: doc.id,
-        messages: next.slice(0, -1),
-        userQuestion: q,
-      });
-      setMessages([...next, { role: "assistant", content: out.answer }]);
+      const out = await postJsonWithSignal<{ answer: string }>(
+        "/api/ai/chat",
+        {
+          documentId: doc.id,
+          messages: baseMessages.slice(0, -1),
+          userQuestion: q,
+        },
+        ctrl.signal,
+      );
+      setMessages([...baseMessages, { role: "assistant", content: out.answer }]);
     } catch (e) {
+      if (isAbortError(e)) return;
+      setFailedQuestion(q);
       setError(e instanceof Error ? e.message : "Chat failed.");
     } finally {
       setChatBusy(false);
@@ -513,15 +633,23 @@ export function AIDrawer({
   }
 
   async function generateQuiz() {
+    quizAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    quizAbortRef.current = ctrl;
     setQuizBusy(true);
     setError(null);
     setAnswers({});
     setCardIdx(0);
     setCardFlipped(false);
     try {
-      const out = await api.quiz({ documentId: doc.id });
+      const out = await postJsonWithSignal<QuizResult>(
+        "/api/ai/quiz",
+        { documentId: doc.id },
+        ctrl.signal,
+      );
       setQuiz(out);
     } catch (e) {
+      if (isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Quiz generation failed.");
     } finally {
       setQuizBusy(false);
@@ -529,13 +657,21 @@ export function AIDrawer({
   }
 
   async function generatePodcast() {
+    podcastAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    podcastAbortRef.current = ctrl;
     setPodcastBusy(true);
     setError(null);
     try {
-      const episode = await api.podcast({ documentId: doc.id, saveAsDocument: saveTranscript });
+      const episode = await postJsonWithSignal<PodcastEpisode>(
+        "/api/ai/podcast",
+        { documentId: doc.id, saveAsDocument: saveTranscript },
+        ctrl.signal,
+      );
       setEpisodes((list) => [episode, ...list]);
       setActiveEpisode(episode);
     } catch (e) {
+      if (isAbortError(e)) return;
       setError(e instanceof Error ? e.message : "Podcast generation failed.");
     } finally {
       setPodcastBusy(false);
@@ -682,7 +818,9 @@ export function AIDrawer({
         aria-hidden="true"
       />
       <aside
-        className="absolute inset-x-0 bottom-0 flex max-h-[92dvh] w-full flex-col rounded-t-2xl bg-white shadow-xl animate-fade-up dark:bg-zinc-900 sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-0 sm:h-full sm:max-h-none sm:w-full sm:max-w-md sm:rounded-none"
+        ref={drawerRef}
+        tabIndex={-1}
+        className="absolute inset-x-0 bottom-0 flex max-h-[92dvh] w-full flex-col rounded-t-2xl bg-white shadow-xl outline-none animate-fade-up dark:bg-zinc-900 sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-0 sm:h-full sm:max-h-none sm:w-full sm:max-w-md sm:rounded-none"
         style={
           dragY > 0
             ? { transform: `translateY(${dragY}px)`, transition: "none" }
@@ -690,7 +828,7 @@ export function AIDrawer({
         }
       >
         <div
-          className="flex shrink-0 items-center justify-center pt-2.5 sm:hidden"
+          className="flex shrink-0 touch-none items-center justify-center py-2.5 sm:hidden"
           onTouchStart={onSheetTouchStart}
           onTouchMove={onSheetTouchMove}
           onTouchEnd={onSheetTouchEnd}
@@ -698,39 +836,56 @@ export function AIDrawer({
         >
           <span className="h-1.5 w-12 rounded-full bg-zinc-300 dark:bg-zinc-700" />
         </div>
-        <div
-          className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800"
-          onTouchStart={onSheetTouchStart}
-          onTouchMove={onSheetTouchMove}
-          onTouchEnd={onSheetTouchEnd}
-        >
-          <h2 className="flex items-center gap-1.5 text-base font-semibold">
-            <Sparkles size={17} className="text-emerald-600 dark:text-emerald-400" />
-            AI Assistant
-          </h2>
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="flex items-center gap-1.5 text-base font-semibold">
+              <Sparkles size={17} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+              AI Assistant
+            </h2>
+            <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+              {engineLabel}
+            </span>
+          </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             aria-label="Close assistant"
           >
             <X size={19} />
           </button>
         </div>
 
-        <div className="flex gap-1 overflow-x-auto border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ${
-                tab === t.id
-                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                  : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="relative border-b border-zinc-200 dark:border-zinc-800">
+          <div
+            role="tablist"
+            aria-label="AI Assistant sections"
+            className="flex gap-1 overflow-x-auto px-3 py-2 pr-8"
+          >
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                ref={(el) => {
+                  tabRefs.current[t.id] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => setTab(t.id)}
+                className={`min-h-[44px] whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  tab === t.id
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div
+            className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-white to-transparent dark:from-zinc-900"
+            aria-hidden="true"
+          />
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -853,8 +1008,10 @@ export function AIDrawer({
                             <button
                               key={i}
                               type="button"
+                              role="checkbox"
+                              aria-checked={isDone}
                               onClick={() => setCheckedActions((prev) => ({ ...prev, [i]: !prev[i] }))}
-                              className={`flex w-full items-start gap-2.5 rounded-lg border p-2.5 text-left text-xs transition ${
+                              className={`flex min-h-[44px] w-full items-start gap-2.5 rounded-lg border p-2.5 text-left text-xs transition ${
                                 isDone
                                   ? "border-emerald-200 bg-emerald-50/40 text-zinc-400 line-through dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-zinc-500"
                                   : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
@@ -894,27 +1051,38 @@ export function AIDrawer({
                       No Structured Notes Yet
                     </h3>
                     <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      Generate a comprehensive summary, key points, and action items with Gemini.
+                      Generate a comprehensive summary, key points, and action items.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void generateNotes()}
-                    disabled={notesBusy}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-                  >
-                    {notesBusy ? (
-                      <>
-                        <Loader2 size={14} className="animate-spin" />
-                        Generating Structured Notes…
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles size={14} />
-                        Generate Structured Notes with Gemini
-                      </>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void generateNotes()}
+                      disabled={notesBusy}
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                    >
+                      {notesBusy ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          Generating Structured Notes…
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={14} />
+                          Generate Structured Notes
+                        </>
+                      )}
+                    </button>
+                    {notesBusy && (
+                      <button
+                        type="button"
+                        onClick={() => notesAbortRef.current?.abort()}
+                        className="min-h-[44px] shrink-0 rounded-xl border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
                     )}
-                  </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -929,19 +1097,30 @@ export function AIDrawer({
                 <select
                   value={summaryLen}
                   onChange={(e) => setSummaryLen(e.target.value as "short" | "detailed")}
-                  className="rounded-lg border border-zinc-300 px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+                  aria-label="Summary length"
+                  className="min-h-[44px] rounded-lg border border-zinc-300 px-2 py-2 text-base sm:text-sm dark:border-zinc-700 dark:bg-zinc-900"
                 >
                   <option value="short">Short</option>
                   <option value="detailed">Detailed</option>
                 </select>
                 <button
+                  type="button"
                   onClick={() => void generateSummary()}
                   disabled={summaryBusy}
-                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
                 >
                   {summaryBusy && <Loader2 size={15} className="animate-spin" />}
                   {summary ? "Regenerate" : "Summarize"}
                 </button>
+                {summaryBusy && (
+                  <button
+                    type="button"
+                    onClick={() => summaryAbortRef.current?.abort()}
+                    className="min-h-[44px] shrink-0 rounded-lg border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
+                )}
               </div>
               {summaryBusy && !summary ? (
                 <div className="flex items-center gap-2 py-6 text-sm text-zinc-500">
@@ -974,14 +1153,26 @@ export function AIDrawer({
                     </p>
                     <p className="mt-1 text-sm font-medium">“{selection.text}”</p>
                   </div>
-                  <button
-                    onClick={() => void explain()}
-                    disabled={explainBusy}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-                  >
-                    {explainBusy && <Loader2 size={15} className="animate-spin" />}
-                    Explain this
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void explain()}
+                      disabled={explainBusy}
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                    >
+                      {explainBusy && <Loader2 size={15} className="animate-spin" />}
+                      Explain this
+                    </button>
+                    {explainBusy && (
+                      <button
+                        type="button"
+                        onClick={() => explainAbortRef.current?.abort()}
+                        className="min-h-[44px] shrink-0 rounded-lg border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
                   {explanation && (
                     <div className="whitespace-pre-wrap rounded-xl bg-zinc-50 p-3 text-sm leading-relaxed dark:bg-zinc-800/60">
                       {explanation}
@@ -1046,8 +1237,29 @@ export function AIDrawer({
                     </div>
                   ))}
                   {chatBusy && (
-                    <div className="flex items-center gap-2 text-sm text-zinc-500">
-                      <Loader2 className="animate-spin" size={15} /> Thinking…
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-sm text-zinc-500 dark:bg-zinc-800/40">
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="animate-spin" size={15} /> Thinking…
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => chatAbortRef.current?.abort()}
+                        className="min-h-[36px] rounded-md border border-zinc-300 px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  {!chatBusy && failedQuestion && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                      <span>Could not get a response.</span>
+                      <button
+                        type="button"
+                        onClick={() => void sendChat(failedQuestion, true)}
+                        className="flex min-h-[36px] items-center gap-1 rounded-md bg-red-600 px-2.5 font-semibold text-white hover:bg-red-700"
+                      >
+                        <RotateCcw size={12} /> Retry
+                      </button>
                     </div>
                   )}
                   <div ref={chatEndRef} />
@@ -1061,13 +1273,14 @@ export function AIDrawer({
                     if (e.key === "Enter" && !e.shiftKey) void sendChat();
                   }}
                   placeholder="Ask about this document…"
-                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
+                  className="min-h-[44px] w-full rounded-lg border border-zinc-300 px-3 py-2 text-base sm:text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
                   aria-label="Ask a question"
                 />
                 <button
+                  type="button"
                   onClick={() => void sendChat()}
                   disabled={chatBusy || !chatInput.trim()}
-                  className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
                   aria-label="Send question"
                 >
                   <Send size={15} />
@@ -1083,14 +1296,26 @@ export function AIDrawer({
                   <p className="text-sm text-zinc-500 dark:text-zinc-400">
                     Test yourself with 5 AI-generated questions about “{doc.title}”.
                   </p>
-                  <button
-                    onClick={() => void generateQuiz()}
-                    disabled={quizBusy}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-                  >
-                    {quizBusy && <Loader2 size={15} className="animate-spin" />}
-                    {quizBusy ? "Writing questions…" : "Generate quiz"}
-                  </button>
+                  <div className="flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void generateQuiz()}
+                      disabled={quizBusy}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                    >
+                      {quizBusy && <Loader2 size={15} className="animate-spin" />}
+                      {quizBusy ? "Writing questions…" : "Generate quiz"}
+                    </button>
+                    {quizBusy && (
+                      <button
+                        type="button"
+                        onClick={() => quizAbortRef.current?.abort()}
+                        className="min-h-[44px] rounded-lg border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -1183,14 +1408,26 @@ export function AIDrawer({
                   <p className="text-sm text-zinc-500 dark:text-zinc-400">
                     Generate flashcards for active recall on “{doc.title}”.
                   </p>
-                  <button
-                    onClick={() => void generateQuiz()}
-                    disabled={quizBusy}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-                  >
-                    {quizBusy && <Loader2 size={15} className="animate-spin" />}
-                    {quizBusy ? "Making cards…" : "Generate flashcards"}
-                  </button>
+                  <div className="flex justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void generateQuiz()}
+                      disabled={quizBusy}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                    >
+                      {quizBusy && <Loader2 size={15} className="animate-spin" />}
+                      {quizBusy ? "Making cards…" : "Generate flashcards"}
+                    </button>
+                    {quizBusy && (
+                      <button
+                        type="button"
+                        onClick={() => quizAbortRef.current?.abort()}
+                        className="min-h-[44px] rounded-lg border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : quiz.flashcards.length === 0 ? (
                 <p className="py-6 text-center text-sm text-zinc-500">
@@ -1290,20 +1527,32 @@ export function AIDrawer({
                 />
                 Also save transcript as a new document
               </label>
-              <button
-                onClick={() => void generatePodcast()}
-                disabled={podcastBusy}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-              >
-                {podcastBusy ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <Mic size={15} />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void generatePodcast()}
+                  disabled={podcastBusy}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                >
+                  {podcastBusy ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Mic size={15} />
+                  )}
+                  {podcastBusy
+                    ? "Generating podcast… (this takes a while)"
+                    : "🎙️ Generate AI Podcast"}
+                </button>
+                {podcastBusy && (
+                  <button
+                    type="button"
+                    onClick={() => podcastAbortRef.current?.abort()}
+                    className="min-h-[44px] shrink-0 rounded-lg border border-zinc-300 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    Cancel
+                  </button>
                 )}
-                {podcastBusy
-                  ? "Generating podcast… (this takes a while)"
-                  : "🎙️ Generate AI Podcast"}
-              </button>
+              </div>
 
               {activeEpisode?.audioUrl && (
                 <div className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
@@ -1451,7 +1700,7 @@ export function AIDrawer({
                               onChange={(e) => setEditingNoteText(e.target.value)}
                               placeholder="Add or edit your note / thoughts for this passage…"
                               rows={2}
-                              className="w-full rounded-md border border-zinc-300 p-2 text-xs outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100"
+                              className="w-full rounded-md border border-zinc-300 p-2 text-base sm:text-xs outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100"
                             />
                             <div className="flex justify-end gap-1.5">
                               <button
@@ -1470,14 +1719,15 @@ export function AIDrawer({
                           </div>
                         ) : (
                           h.note && (
-                            <div
+                            <button
+                              type="button"
                               onClick={() => startEditHighlight(h)}
-                              className="mt-1.5 cursor-pointer rounded-lg bg-amber-50/80 px-2.5 py-1.5 text-xs leading-relaxed text-amber-900 transition-colors hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/60 border border-amber-200/50 dark:border-amber-900/40"
+                              className="mt-1.5 block w-full cursor-pointer rounded-lg border border-amber-200/50 bg-amber-50/80 px-2.5 py-1.5 text-left text-xs leading-relaxed text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-900/40 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/60"
                               title="Click to edit note"
                             >
                               <span className="font-semibold text-amber-700 dark:text-amber-400 mr-1">Note:</span>
                               {h.note}
-                            </div>
+                            </button>
                           )
                         )}
 
@@ -1547,14 +1797,14 @@ export function AIDrawer({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={`Note for sentence ${currentIdx + 1} (optional)`}
-                  className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
+                  className="min-h-[44px] w-full rounded-lg border border-zinc-300 px-3 py-2 text-base sm:text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
                 />
                 <button
                   onClick={() => {
                     onAddBookmark(note);
                     setNote("");
                   }}
-                  className="flex shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                  className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
                 >
                   <BookmarkIcon size={14} /> Add
                 </button>

@@ -1,14 +1,15 @@
 "use client";
 
-import { Download, Loader2, Pause, Play, XCircle, Zap } from "lucide-react";
+import { Download, Loader2, Pause, Play, RotateCcw, XCircle, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError } from "@/lib/client";
+import { api, ApiError, safeFilename } from "@/lib/client";
 import {
   estimateTtsCostUsd,
   formatUsd,
   FREE_TIER_LIMITS,
 } from "@/lib/pricing";
 import type {
+  AudiobookExportFormat,
   DocumentDetail,
   PrerenderCompleteEvent,
   PrerenderEvent,
@@ -16,6 +17,7 @@ import type {
   PublicSettings,
 } from "@/lib/types";
 import { Modal } from "./Modal";
+import { useToast } from "./Toast";
 
 type HealthData = Awaited<ReturnType<typeof api.health>>;
 
@@ -87,9 +89,14 @@ export function PrerenderModal({
   const [runError, setRunError] = useState<string | null>(null);
   const [summary, setSummary] = useState<PrerenderCompleteEvent | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [exportBusy, setExportBusy] = useState<AudiobookExportFormat | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const toast = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
   const seenRef = useRef<Set<number>>(new Set());
+  const failedIndicesRef = useRef<number[]>([]);
   const rangeRef = useRef({ start: 0, count: 0 });
   const elapsedBaseRef = useRef(0);
   const segmentStartRef = useRef(0);
@@ -167,19 +174,21 @@ export function PrerenderModal({
         if (event.cached) setCachedCount((n) => n + 1);
         else setSynthCount((n) => n + 1);
       } else {
+        failedIndicesRef.current.push(event.sentenceIdx);
         setFailedCount((n) => n + 1);
       }
     }
   }, []);
 
   const startRun = useCallback(
-    async (fresh: boolean) => {
+    async (fresh: boolean, overrideRange?: { start: number; count: number }) => {
       if (!doc) return;
-      const { start, count } = fresh ? range : rangeRef.current;
+      const { start, count } = overrideRange ?? (fresh ? range : rangeRef.current);
       if (count <= 0) return;
-      if (fresh) {
+      if (fresh || overrideRange) {
         rangeRef.current = { start, count };
         seenRef.current = new Set();
+        failedIndicesRef.current = [];
         setCompleted(0);
         setCachedCount(0);
         setSynthCount(0);
@@ -191,6 +200,7 @@ export function PrerenderModal({
         elapsedBaseRef.current = 0;
         setElapsedMs(0);
       }
+      setConfirmClose(false);
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       segmentStartRef.current = Date.now();
@@ -218,6 +228,55 @@ export function PrerenderModal({
       }
     },
     [doc, docId, range, handleEvent, onDone],
+  );
+
+  const retryFailed = useCallback(() => {
+    const failed = failedIndicesRef.current;
+    if (failed.length > 0) {
+      const min = Math.min(...failed);
+      const max = Math.max(...failed);
+      void startRun(true, { start: min, count: max - min + 1 });
+    } else {
+      void startRun(true, rangeRef.current);
+    }
+  }, [startRun]);
+
+  const downloadExport = useCallback(
+    async (format: AudiobookExportFormat) => {
+      if (exportBusy) return;
+      setExportBusy(format);
+      setExportError(null);
+      try {
+        const res = await fetch(api.getAudiobookExportUrl(docId, { format }));
+        if (!res.ok) {
+          let message = `Export failed (HTTP ${res.status}).`;
+          try {
+            const body = (await res.json()) as { error?: string };
+            if (body?.error) message = body.error;
+          } catch {
+            // keep default
+          }
+          throw new Error(message);
+        }
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const ext = format === "m4b" ? "m4b" : format === "wav" ? "wav" : "zip";
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = safeFilename(title || "audiobook", ext);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "Export failed.";
+        setExportError(msg);
+        toast.error(msg);
+      } finally {
+        setExportBusy(null);
+      }
+    },
+    [docId, exportBusy, title, toast],
   );
 
   const pause = useCallback(() => {
@@ -250,7 +309,40 @@ export function PrerenderModal({
       : null;
 
   return (
-    <Modal title={`Pre-render audio — ${title}`} onClose={onClose} wide>
+    <Modal
+      title={`Pre-render audio — ${title}`}
+      onClose={onClose}
+      wide
+      preventClose={phase === "running"}
+      onRequestClose={() => setConfirmClose(true)}
+    >
+      {confirmClose && phase === "running" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+          <span className="font-medium">
+            Pre-rendering is still running. Pause and close?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmClose(false)}
+              className="min-h-[36px] rounded-md border border-amber-300 bg-white px-2.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+            >
+              Keep running
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                pause();
+                onClose();
+              }}
+              className="min-h-[36px] rounded-md bg-amber-600 px-2.5 font-semibold text-white hover:bg-amber-700"
+            >
+              Pause &amp; close
+            </button>
+          </div>
+        </div>
+      )}
+
       {phase === "loading" && (
         <div className="flex items-center justify-center gap-2 py-10 text-sm text-zinc-500">
           <Loader2 className="animate-spin" size={18} /> Loading document…
@@ -303,6 +395,12 @@ export function PrerenderModal({
               ))}
             </div>
           </fieldset>
+
+          {doc.voice.startsWith("device:") && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+              On-device browser speech (<code className="font-mono">{doc.voice}</code>) only plays live in your browser and is not used for server-side <code className="font-mono">.m4b</code> / <code className="font-mono">.zip</code> / <code className="font-mono">.wav</code> synthesis. Server-side pre-render will use the configured local or cloud fallback voice.
+            </div>
+          )}
 
           <div className="rounded-lg bg-zinc-100 px-3 py-2.5 text-sm dark:bg-zinc-800">
             {doc.voice.startsWith("local:") ||
@@ -472,28 +570,53 @@ export function PrerenderModal({
               “Whole Document” to finish.
             </p>
           )}
+          {exportError && (
+            <p className="flex items-start justify-center gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-300">
+              <XCircle size={16} className="mt-0.5 shrink-0" />
+              <span>{exportError}</span>
+            </p>
+          )}
           <div className="flex flex-wrap justify-center gap-2">
-            <a
-              href={api.getAudiobookExportUrl(docId, { format: "chapter-zip" })}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-            >
-              <Download size={16} /> Download Chaptered Audiobook (.zip)
-            </a>
-            <a
-              href={api.getAudiobookExportUrl(docId, { format: "m4b" })}
-              className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
-            >
-              <Download size={16} /> Download Apple Books M4B (.m4b)
-            </a>
-            <a
-              href={api.getAudiobookExportUrl(docId, { format: "wav" })}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              <Download size={16} /> Download Full WAV (.wav)
-            </a>
+            {summary.failed > 0 && (
+              <button
+                type="button"
+                onClick={retryFailed}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600"
+              >
+                <RotateCcw size={16} /> Retry {summary.failed} failed
+              </button>
+            )}
             <button
+              type="button"
+              onClick={() => void downloadExport("chapter-zip")}
+              disabled={exportBusy !== null}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+            >
+              {exportBusy === "chapter-zip" ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              Download Chaptered Audiobook (.zip)
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadExport("m4b")}
+              disabled={exportBusy !== null}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700 disabled:opacity-60 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+            >
+              {exportBusy === "m4b" ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              Download Apple Books M4B (.m4b)
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadExport("wav")}
+              disabled={exportBusy !== null}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {exportBusy === "wav" ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              Download Full WAV (.wav)
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="min-h-[44px] rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               Back to reading
             </button>

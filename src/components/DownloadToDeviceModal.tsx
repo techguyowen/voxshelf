@@ -13,6 +13,14 @@ import { Modal } from "./Modal";
 
 type Phase = "working" | "paused" | "done" | "error";
 
+function formatEta(ms: number): string {
+  const secs = Math.max(1, Math.round(ms / 1000));
+  if (secs < 60) return `~${secs}s left`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return rem > 0 ? `~${mins}m ${rem}s left` : `~${mins}m left`;
+}
+
 /**
  * Rough WAV bytes-per-character heuristic (24 kHz 16-bit mono ≈ 48 KB/s at
  * ~800 chars/min) used only until real download bytes are known.
@@ -34,38 +42,59 @@ export function DownloadToDeviceModal({
   const [phase, setPhase] = useState<Phase>("working");
   const [error, setError] = useState<string | null>(null);
   const [wasOnDevice, setWasOnDevice] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [etaMs, setEtaMs] = useState<number | null>(null);
   const ctrlRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
+  const segmentStartRef = useRef(0);
+  const segmentBaseDoneRef = useRef(0);
+  const doneValueRef = useRef(0);
+  doneValueRef.current = done;
 
   const start = useCallback(() => {
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
+    segmentStartRef.current = Date.now();
+    segmentBaseDoneRef.current = doneValueRef.current;
+    setConfirmCancel(false);
+    setEtaMs(null);
     setError(null);
     setPhase("working");
     void saveDocumentToDevice(
       doc,
       (d, _t, b) => {
-        // Monotonic: a resumed run re-reports from 0 while fast-forwarding
-        // through already-cached clips.
-        setDone((prev) => Math.max(prev, d));
+        setDone((prev) => {
+          const next = Math.max(prev, d);
+          const processed = next - segmentBaseDoneRef.current;
+          const elapsed = Date.now() - segmentStartRef.current;
+          if (processed > 0 && elapsed > 400 && total > next) {
+            setEtaMs((elapsed / processed) * (total - next));
+          } else if (next >= total) {
+            setEtaMs(null);
+          }
+          return next;
+        });
         setBytes((prev) => Math.max(prev, b));
       },
       { signal: ctrl.signal },
     )
       .then(() => {
         if (!mountedRef.current) return;
+        setEtaMs(null);
+        setConfirmCancel(false);
         setPhase("done");
         doneRef.current?.();
       })
       .catch((e: unknown) => {
         if (!mountedRef.current) return;
         if (ctrl.signal.aborted) return; // Pause / Cancel own the UI state.
+        setEtaMs(null);
         setError(e instanceof Error ? e.message : "Download failed.");
         setPhase("error");
       });
-  }, [doc]);
+  }, [doc, total]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -83,11 +112,13 @@ export function DownloadToDeviceModal({
 
   function pause() {
     ctrlRef.current?.abort();
+    setEtaMs(null);
     setPhase("paused");
   }
 
   async function cancel() {
     ctrlRef.current?.abort();
+    setEtaMs(null);
     // Discard partial audio, but never delete a previously good copy.
     if (!wasOnDevice) {
       try {
@@ -104,10 +135,40 @@ export function DownloadToDeviceModal({
     done > 0 && bytes > 0
       ? Math.round((bytes / done) * total)
       : Math.round(doc.totalChars * BYTES_PER_CHAR_ESTIMATE);
+  const downloading = phase === "working" || phase === "paused";
 
   return (
-    <Modal title="📱 Download to Device" onClose={onClose}>
+    <Modal
+      title="📱 Download to Device"
+      onClose={onClose}
+      preventClose={downloading}
+      onRequestClose={() => setConfirmCancel(true)}
+    >
       <div className="space-y-4">
+        {confirmCancel && downloading && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+            <span className="font-medium">
+              Download in progress. Cancel and discard partial clips?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmCancel(false)}
+                className="min-h-[36px] rounded-md border border-amber-300 bg-white px-2.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+              >
+                Keep downloading
+              </button>
+              <button
+                type="button"
+                onClick={() => void cancel()}
+                className="min-h-[36px] rounded-md bg-red-600 px-2.5 font-semibold text-white hover:bg-red-700"
+              >
+                Cancel download
+              </button>
+            </div>
+          </div>
+        )}
+
         <div>
           <p className="truncate text-sm font-semibold">{doc.title}</p>
           <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
@@ -153,6 +214,7 @@ export function DownloadToDeviceModal({
             {phase === "paused" ? "Paused: " : "Downloading to device: "}
             {done.toLocaleString()} / {total.toLocaleString()} clips (
             {formatBytes(bytes)})
+            {phase === "working" && etaMs !== null && ` · ${formatEta(etaMs)}`}
           </p>
         )}
 

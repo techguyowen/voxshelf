@@ -31,6 +31,13 @@ import { Modal } from "./Modal";
 
 const SEEN_KEY = "voxshelf_tutorial_seen";
 
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 function Feature({
   icon,
   title,
@@ -108,6 +115,8 @@ export function TutorialModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         prev();

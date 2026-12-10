@@ -17,9 +17,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { setAmbientPreset } from "@/lib/ambientAudio";
 import { api } from "@/lib/client";
+import { useFocusTrap } from "@/lib/focusTrap";
 import { enqueueDocument } from "@/lib/queue";
 import type { GlobalSearchHit } from "@/lib/types";
+import type { ImportTab } from "./ImportModal";
 import { useTheme } from "./ThemeContext";
+import { useToast } from "./Toast";
 
 interface QuickCommand {
   id: string;
@@ -44,7 +47,7 @@ export function CommandPaletteModal({
   onOpenTutorial,
 }: {
   onClose: () => void;
-  onOpenImport: (tab?: string) => void;
+  onOpenImport: (tab?: ImportTab) => void;
   onOpenBatchAudiobook: () => void;
   onOpenSettings: () => void;
   onOpenStats: () => void;
@@ -53,11 +56,16 @@ export function CommandPaletteModal({
 }) {
   const router = useRouter();
   const { setMode } = useTheme();
+  const toast = useToast();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<GlobalSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useFocusTrap(true, dialogRef, inputRef);
 
   const commands = useMemo<QuickCommand[]>(
     () => [
@@ -85,15 +93,16 @@ export function CommandPaletteModal({
   }, [commands, query]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -101,18 +110,28 @@ export function CommandPaletteModal({
     if (q.length < 2) {
       setHits([]);
       setSearching(false);
+      setSearchError(null);
       return;
     }
     setSearching(true);
+    setSearchError(null);
     let live = true;
     const t = window.setTimeout(() => {
       api
         .searchLibrary(q, 30)
         .then((r) => {
-          if (live) setHits(r.hits);
+          if (live) {
+            setHits(r.hits);
+            setSearchError(null);
+          }
         })
-        .catch(() => {
-          if (live) setHits([]);
+        .catch((err) => {
+          if (live) {
+            setHits([]);
+            setSearchError(
+              err instanceof Error ? err.message : "Library search failed.",
+            );
+          }
         })
         .finally(() => {
           if (live) setSearching(false);
@@ -140,13 +159,21 @@ export function CommandPaletteModal({
     onClose();
   };
 
-  const queueHit = (hit: GlobalSearchHit) => {
+  const queueHit = async (hit: GlobalSearchHit) => {
+    let sentenceCount = 0;
+    try {
+      const detail = await api.getDocument(hit.docId);
+      sentenceCount = detail.sentenceCount;
+    } catch {
+      // Fallback to 0 if document metadata cannot be fetched right now.
+    }
     enqueueDocument({
       docId: hit.docId,
       title: hit.docTitle,
       author: hit.author,
-      sentenceCount: 0,
+      sentenceCount,
     });
+    toast.success(`Added "${hit.docTitle}" to queue`);
   };
 
   const onInputKey = (e: React.KeyboardEvent) => {
@@ -177,7 +204,11 @@ export function CommandPaletteModal({
       aria-label="Command palette"
     >
       <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
-      <div className="relative mx-auto mt-[8vh] w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl animate-fade-up dark:bg-zinc-900">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="relative mx-auto mt-[8vh] w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl outline-none animate-fade-up dark:bg-zinc-900"
+      >
         <div className="flex items-center gap-2 border-b border-zinc-200 px-4 dark:border-zinc-800">
           {searching ? (
             <Loader2 size={18} className="shrink-0 animate-spin text-zinc-400" />
@@ -235,30 +266,35 @@ export function CommandPaletteModal({
                 return (
                   <div
                     key={`${hit.docId}:${hit.sentenceIdx}:${hit.matchType}`}
-                    id={`cmd-opt-${idx}`}
-                    role="option"
-                    aria-selected={selected === idx}
-                    onClick={() => openHit(hit)}
-                    onMouseEnter={() => setSelected(idx)}
-                    className={`${rowClass(selected === idx)} cursor-pointer`}
+                    className={`flex w-full items-center gap-2 rounded-lg pr-1 ${
+                      selected === idx ? "bg-zinc-100 dark:bg-zinc-800" : ""
+                    }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <p className="flex items-center gap-2">
-                        <span className="min-w-0 flex-1 truncate font-semibold">{hit.docTitle}</span>
-                        <span className="shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
-                          {matchBadge(hit)}
-                        </span>
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
-                        {hit.snippet}
-                      </p>
-                    </div>
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        queueHit(hit);
-                      }}
-                      className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-zinc-300 px-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-600 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      type="button"
+                      id={`cmd-opt-${idx}`}
+                      role="option"
+                      aria-selected={selected === idx}
+                      onClick={() => openHit(hit)}
+                      onMouseEnter={() => setSelected(idx)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate font-semibold">{hit.docTitle}</span>
+                          <span className="shrink-0 rounded-full bg-zinc-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+                            {matchBadge(hit)}
+                          </span>
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+                          {hit.snippet}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void queueHit(hit)}
+                      className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-zinc-300 px-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-200 dark:border-zinc-600 dark:text-zinc-200 dark:hover:bg-zinc-700"
                       aria-label={`Queue ${hit.docTitle}`}
                       title="Add to listening queue"
                     >
@@ -270,7 +306,16 @@ export function CommandPaletteModal({
             </div>
           )}
 
-          {total === 0 && (
+          {searchError && (
+            <p
+              role="alert"
+              className="mx-2 my-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:bg-red-950/50 dark:text-red-300"
+            >
+              Search failed: {searchError}
+            </p>
+          )}
+
+          {total === 0 && !searchError && (
             <p className="px-4 py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
               {query.trim().length >= 2 && !searching
                 ? "No matches. Try fewer words, or pick a command above."

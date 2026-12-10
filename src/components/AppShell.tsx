@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -16,7 +17,7 @@ import { UnlockScreen } from "./UnlockScreen";
 import { api } from "@/lib/client";
 import { BatchAudiobookModal } from "./BatchAudiobookModal";
 import { CommandPaletteModal } from "./CommandPaletteModal";
-import { ImportModal } from "./ImportModal";
+import { ImportModal, isImportTab, type ImportTab } from "./ImportModal";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { QueueDrawer } from "./QueueDrawer";
 import { SettingsModal } from "./SettingsModal";
@@ -24,7 +25,7 @@ import { StatsModal } from "./StatsModal";
 import { TutorialModal } from "./TutorialModal";
 
 interface UIContextValue {
-  openImport: (tab?: string) => void;
+  openImport: (tab?: ImportTab, initialFile?: File | null) => void;
   openSettings: () => void;
   /** Bumped whenever settings are saved, so indicators refresh. */
   settingsRev: number;
@@ -67,7 +68,8 @@ function isTypingTarget(el: EventTarget | null): boolean {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [importOpen, setImportOpen] = useState(false);
-  const [importTab, setImportTab] = useState<string | undefined>(undefined);
+  const [importTab, setImportTab] = useState<ImportTab | undefined>(undefined);
+  const [importFile, setImportFile] = useState<File | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
@@ -77,6 +79,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [queueOpen, setQueueOpen] = useState(false);
   const [settingsRev, setSettingsRev] = useState(0);
   const [auth, setAuth] = useState<{ locked: boolean; authed: boolean } | null>(null);
+  const shortcutHandledRef = useRef(false);
+  const tutorialCheckedRef = useRef(false);
 
   async function refreshAuth() {
     try {
@@ -91,8 +95,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     void refreshAuth();
   }, []);
 
-  const openImport = useCallback((tab?: string) => {
+  const openImport = useCallback((tab?: ImportTab, initialFile?: File | null) => {
     setImportTab(tab);
+    setImportFile(initialFile ?? null);
     setImportOpen(true);
   }, []);
   const openSettings = useCallback(() => setSettingsOpen(true), []);
@@ -124,7 +129,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     let handled = false;
 
     if (params.get("import") === "1") {
-      const tab = params.get("tab") ?? undefined;
+      const rawTab = params.get("tab");
+      const tab = rawTab && isImportTab(rawTab) ? rawTab : undefined;
       openImport(tab);
       params.delete("import");
       params.delete("tab");
@@ -142,11 +148,27 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     if (handled) {
+      shortcutHandledRef.current = true;
       const qs = params.toString();
       const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
       window.history.replaceState(window.history.state, "", nextUrl);
     }
   }, [openImport, openBatchAudiobook, openSettings]);
+
+  // Open the onboarding tour automatically on first run once authenticated,
+  // unless an explicit URL shortcut already opened another modal.
+  useEffect(() => {
+    if (!auth?.authed || tutorialCheckedRef.current) return;
+    tutorialCheckedRef.current = true;
+    if (shortcutHandledRef.current) return;
+    try {
+      if (window.localStorage.getItem("voxshelf_tutorial_seen") === null) {
+        setTutorialOpen(true);
+      }
+    } catch {
+      // Private browsing / restricted storage: skip auto-open.
+    }
+  }, [auth?.authed]);
 
   // Global "?" (Shift+/) toggles the shortcuts cheat sheet.
   useEffect(() => {
@@ -254,9 +276,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       {importOpen && (
         <ImportModal
           initialTab={importTab}
+          initialFile={importFile}
           onClose={() => {
             setImportOpen(false);
             setImportTab(undefined);
+            setImportFile(null);
           }}
         />
       )}

@@ -244,6 +244,14 @@ body {
   box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.5);
 }
 
+.dark .vf-word-active b {
+  color: #09090b !important;
+}
+
+.dark [data-cursor="pink"] .vf-word-active b {
+  color: #ffffff !important;
+}
+
 /* ---- Cursor / highlight color variants (data-cursor on reader) ---- */
 [data-cursor="carolina"] .vf-word-active {
   background-color: #7BAFD4 !important;
@@ -321,10 +329,16 @@ body {
   box-shadow: 0 0 0 1px rgb(251 146 60 / 0.3), 0 2px 16px rgb(251 146 60 / 0.12) !important;
 }
 
-/* Highlight-sentence toggle off: keep word cursor, drop sentence glow. */
+/* Highlight-sentence toggle off: keep word cursor and subtle left indicator, drop sentence glow. */
 [data-highlight="off"] .vf-sentence-active {
   background-color: transparent !important;
   box-shadow: none !important;
+  border-left: 2px solid rgb(234 179 8 / 0.7);
+  padding-left: calc(0.35rem - 2px);
+}
+
+.dark [data-highlight="off"] .vf-sentence-active {
+  border-left-color: rgb(250 204 21 / 0.65);
 }
 
 /* ---- Reader font choices ---- */

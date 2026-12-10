@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useFocusTrap } from "@/lib/focusTrap";
 import {
   ChevronLeft,
   ChevronRight,
@@ -115,6 +116,9 @@ export function RSVPModal({
   const [playing, setPlaying] = useState(tokens.length > 0);
   const [wpm, setWpm] = useState(DEFAULT_WPM);
   const contextRef = useRef<HTMLDivElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(true, modalRef);
 
   const total = tokens.length;
   const cur = total > 0 ? tokens[Math.min(pos, total - 1)] : null;
@@ -198,8 +202,14 @@ export function RSVPModal({
       ) {
         return;
       }
+      const isInteractiveControl =
+        t instanceof HTMLElement &&
+        (t.tagName === "BUTTON" ||
+          (t.tagName === "A" && t.hasAttribute("href")) ||
+          t.closest('[role="button"], [role="switch"], [role="radio"], [role="slider"]') !== null);
       switch (e.key) {
         case " ":
+          if (isInteractiveControl) return;
           e.preventDefault();
           setPlaying((p) => (pos >= total - 1 ? false : !p));
           break;
@@ -253,7 +263,9 @@ export function RSVPModal({
       onClick={exit}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+        ref={modalRef}
+        tabIndex={-1}
+        className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-2xl outline-none dark:border-zinc-800 dark:bg-zinc-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

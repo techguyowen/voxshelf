@@ -83,7 +83,7 @@ export function Header({
         <div className="ml-auto flex items-center gap-1 sm:gap-2">
           <button
             onClick={openCommandPalette}
-            className="flex min-h-[44px] items-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 sm:min-h-0 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 sm:min-h-0 sm:min-w-0 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             aria-label="Search library or run a command (Command K)"
             title="Search / Command Palette (⌘K)"
           >
@@ -96,7 +96,7 @@ export function Header({
 
           <button
             onClick={openBatchAudiobook}
-            className="flex min-h-[44px] items-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 sm:min-h-0 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 sm:min-h-0 sm:min-w-0 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
             aria-label="Batch audiobooks"
             title="Batch Audiobooks — convert books into audiobooks"
           >
@@ -106,7 +106,7 @@ export function Header({
 
           <button
             onClick={openQueue}
-            className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label={queueCount > 0 ? `Open listening queue (${queueCount} queued)` : "Open listening queue"}
             title="Listening queue"
           >
@@ -120,15 +120,23 @@ export function Header({
 
           <button
             onClick={onSettings}
+            aria-label={
+              hasKey === null
+                ? "Settings (checking API status)"
+                : hasKey
+                  ? "Settings (Gemini API key configured)"
+                  : "Settings (no Gemini API key — click to add one)"
+            }
             title={
               hasKey === null
-                ? "Checking API status…"
+                ? "Settings — checking API status…"
                 : hasKey
-                  ? "Gemini API key configured"
-                  : "No Gemini API key — click to add one"
+                  ? "Settings — Gemini API key configured"
+                  : "Settings — no Gemini API key, click to add one"
             }
-            className="flex items-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-full border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 sm:min-h-0 sm:min-w-0 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
+            <Settings size={15} />
             <span
               className={`h-2 w-2 rounded-full ${
                 hasKey === null
@@ -137,15 +145,16 @@ export function Header({
                     ? "bg-emerald-500"
                     : "bg-amber-500"
               }`}
+              aria-hidden="true"
             />
             <span className="hidden sm:inline">
-              {hasKey === null ? "API…" : hasKey ? "API ready" : "No API key"}
+              {hasKey === null ? "Settings" : hasKey ? "API ready" : "No API key"}
             </span>
           </button>
 
           <button
             onClick={toggle}
-            className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
             title={theme === "light" ? "Dark mode" : "Light mode"}
           >
@@ -154,7 +163,7 @@ export function Header({
 
           <button
             onClick={onShortcuts}
-            className="hidden rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 md:flex dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 md:flex md:min-h-0 md:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label="Keyboard shortcuts"
             title="Keyboard shortcuts (?)"
           >
@@ -163,7 +172,7 @@ export function Header({
 
           <button
             onClick={openStats}
-            className="hidden rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 md:flex dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 md:flex md:min-h-0 md:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label="Reading stats"
             title="Reading stats"
           >
@@ -172,20 +181,11 @@ export function Header({
 
           <button
             onClick={openTutorial}
-            className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label="Product Guide & Tutorial"
             title="Product Guide & Tutorial"
           >
             <HelpCircle size={19} />
-          </button>
-
-          <button
-            onClick={onSettings}
-            className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            aria-label="Settings"
-            title="Settings"
-          >
-            <Settings size={19} />
           </button>
 
           <a
@@ -202,7 +202,7 @@ export function Header({
           {locked && (
             <button
               onClick={() => void lockNow()}
-              className="rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
               aria-label="Lock now"
               title="Lock now (clears this browser's access)"
             >
@@ -212,7 +212,7 @@ export function Header({
 
           <button
             onClick={() => onImport()}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 sm:px-3 sm:py-2 text-xs sm:text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 sm:min-h-0 sm:px-3 sm:py-2 text-xs sm:text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
             aria-label="Import document (I)"
             title="Import document (I)"
           >

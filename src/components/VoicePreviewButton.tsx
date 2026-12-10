@@ -18,9 +18,11 @@ import { useToast } from "./Toast";
 export function VoicePreviewButton({
   voice,
   className,
+  iconOnly = false,
 }: {
   voice: string;
   className?: string;
+  iconOnly?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -61,7 +63,9 @@ export function VoicePreviewButton({
       disabled={loading}
       className={
         className ??
-        "flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:hover:bg-zinc-800"
+        (iconOnly
+          ? "flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-zinc-300 text-xs font-medium hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          : "flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 px-2.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-60 dark:border-zinc-700 dark:hover:bg-zinc-800")
       }
       aria-label={playing ? `Stop ${voice} voice preview` : `Preview ${voice} voice`}
       title={`Hear a sample of the ${voice} voice`}
@@ -73,7 +77,7 @@ export function VoicePreviewButton({
       ) : (
         <span aria-hidden="true">🔊</span>
       )}
-      {loading ? "Loading…" : playing ? "Stop" : "Preview"}
+      {!iconOnly && (loading ? "Loading…" : playing ? "Stop" : "Preview")}
     </button>
   );
 }

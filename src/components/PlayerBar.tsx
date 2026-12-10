@@ -265,6 +265,21 @@ export function PlayerBar({
   const playing = player.status === "playing";
   const busy = player.status === "loading";
 
+  const prevVoiceRef = useRef(player.voice);
+  const [voiceAnnouncement, setVoiceAnnouncement] = useState("");
+  useEffect(() => {
+    if (prevVoiceRef.current === player.voice) return;
+    prevVoiceRef.current = player.voice;
+    const label = deviceVoiceName(player.voice) ?? player.voice;
+    setVoiceAnnouncement(`Voice changed to ${label}`);
+  }, [player.voice]);
+
+  const liveAnnouncement = player.error
+    ? `Playback error: ${player.error}`
+    : busy && player.loadingIdx !== null
+      ? `Synthesizing sentence ${player.loadingIdx + 1} of ${total}`
+      : voiceAnnouncement;
+
   const sentenceWordCum = useMemo(
     () => cumulativeWordCounts(doc.sentences.map((s) => s.text)),
     [doc],
@@ -311,12 +326,38 @@ export function PlayerBar({
       </div>
 
       <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {liveAnnouncement}
+        </div>
         {player.error && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-300">
-            <span className="flex-1 truncate">{player.error}</span>
+          <div
+            role="alert"
+            className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:bg-red-950/50 dark:text-red-300"
+          >
+            <span className="min-w-0 flex-1 truncate">{player.error}</span>
+            <button
+              onClick={() => {
+                haptic();
+                player.play();
+              }}
+              className="shrink-0 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 dark:bg-red-500 dark:text-zinc-950 dark:hover:bg-red-400"
+            >
+              Retry
+            </button>
+            {!player.isDeviceEngine && deviceSupported && deviceVoices.length > 0 && (
+              <button
+                onClick={() => {
+                  haptic();
+                  player.setVoice(toDeviceVoiceValue(deviceVoices[0].name));
+                }}
+                className="shrink-0 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-zinc-900 dark:text-red-300 dark:hover:bg-red-900/50"
+              >
+                Use on-device voice
+              </button>
+            )}
             <button
               onClick={player.dismissError}
-              className="rounded p-0.5 hover:bg-red-100 dark:hover:bg-red-900"
+              className="rounded p-1 hover:bg-red-100 dark:hover:bg-red-900"
               aria-label="Dismiss error"
             >
               <X size={14} />
@@ -355,9 +396,11 @@ export function PlayerBar({
               haptic();
               player.toggle();
             }}
+            disabled={busy}
+            aria-busy={busy || undefined}
             className="mx-1 flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-70 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
-            aria-label={playing ? "Pause" : "Play"}
-            title={playing ? "Pause" : "Play"}
+            aria-label={busy ? "Loading audio" : playing ? "Pause" : "Play"}
+            title={busy ? "Loading audio…" : playing ? "Pause" : "Play"}
           >
             {busy ? (
               <Loader2 size={22} className="animate-spin" />
@@ -470,6 +513,7 @@ export function PlayerBar({
             onChange={(e) => player.setSpeed(Number(e.target.value))}
             className="h-11 min-w-0 flex-1 cursor-pointer"
             aria-label="Playback speed"
+            aria-valuetext={`${player.speed.toFixed(1)}x speed`}
           />
           <div className="flex shrink-0 items-center gap-1.5">
             {player.isDeviceEngine ? (
