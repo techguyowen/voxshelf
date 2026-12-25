@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentDetail, getDocumentText } from "@/lib/documents";
 import { generateQuiz } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
@@ -9,9 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /** POST /api/ai/quiz — { documentId, key? } → 5 MCQs + 5 flashcards. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as { documentId?: string; key?: string };
     if (!body.documentId) return apiError("documentId is required.", 400);
@@ -24,4 +22,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

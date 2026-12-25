@@ -107,10 +107,11 @@ const KOKORO_FALLBACK_VOICES: VoiceInfo[] = [
   { name: "bm_george", description: "Kokoro George (British male)", id: "local:kokoro-http:bm_george", source: "local", gender: "male", engine: "kokoro-http", free: true, lang: "en-GB" },
 ];
 
-let kokoroProbeCache: { at: number; online: boolean; voices: VoiceInfo[] } | null = null;
+const kokoroProbeCache = new Map<string, { at: number; online: boolean; voices: VoiceInfo[] }>();
 async function probeKokoro(): Promise<{ online: boolean; voices: VoiceInfo[] }> {
-  if (kokoroProbeCache && Date.now() - kokoroProbeCache.at < 5000) return kokoroProbeCache;
   const base = getLocalTtsUrl().replace(/\/+$/, "");
+  const cached = kokoroProbeCache.get(base);
+  if (cached && Date.now() - cached.at < 5000) return cached;
   const tryFetch = async (p: string): Promise<Response | null> => {
     try {
       const ctrl = new AbortController();
@@ -141,8 +142,9 @@ async function probeKokoro(): Promise<{ online: boolean; voices: VoiceInfo[] }> 
     if (mr && mr.ok) online = true;
   }
   if (online && voices.length === 0) voices = KOKORO_FALLBACK_VOICES;
-  kokoroProbeCache = { at: Date.now(), online, voices };
-  return kokoroProbeCache;
+  const entry = { at: Date.now(), online, voices };
+  kokoroProbeCache.set(base, entry);
+  return entry;
 }
 
 const NOVELTY_SAY = new Set(["Albert","Bad News","Bahh","Bells","Boing","Bubbles","Cellos","Good News","Jester","Organ","Trinoids","Whisper","Wobble","Zarvox"]);
@@ -232,15 +234,17 @@ export interface LocalTtsCapabilities {
   sapiAvailable: boolean;
 }
 
-let capCache: { at: number; value: LocalTtsCapabilities } | null = null;
+const capCache = new Map<string, { at: number; value: LocalTtsCapabilities }>();
 
 export function clearLocalTtsCache(): void {
-  kokoroProbeCache = null;
+  kokoroProbeCache.clear();
   sayCache = null;
-  capCache = null;
+  capCache.clear();
 }
 export async function detectLocalTtsCapabilities(): Promise<LocalTtsCapabilities> {
-  if (capCache && Date.now() - capCache.at < 5000) return capCache.value;
+  const base = getLocalTtsUrl().replace(/\/+$/, "");
+  const cached = capCache.get(base);
+  if (cached && Date.now() - cached.at < 5000) return cached.value;
   const kokoro = await probeKokoro();
   const engines: string[] = [];
   if (kokoro.online) engines.push("kokoro-http");
@@ -263,7 +267,7 @@ export async function detectLocalTtsCapabilities(): Promise<LocalTtsCapabilities
     espeakAvailable: hasEspeak,
     sapiAvailable: hasSapi,
   };
-  capCache = { at: Date.now(), value };
+  capCache.set(base, { at: Date.now(), value });
   return value;
 }
 

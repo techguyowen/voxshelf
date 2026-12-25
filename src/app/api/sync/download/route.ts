@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withAdmin } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 import {
   downloadDocsFromPeer,
@@ -16,9 +16,7 @@ export const dynamic = "force-dynamic";
  * (and whole folders) from the peer into this device and extends the
  * selective pick. Works in either mode.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withAdmin(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as { docIds?: unknown; folderIds?: unknown };
     const cleanIds = (v: unknown): string[] =>
@@ -56,4 +54,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return apiError(err instanceof Error ? err.message : "Request failed.", 502);
   }
-}
+});

@@ -1,5 +1,16 @@
+import path from "path";
 import { copyFileSync, existsSync } from "fs";
-import { DB_PATH, LEGACY_DB_PATH, ensureDirs } from "./paths";
+import { createRequire } from "module";
+import {
+  ensureDirs,
+  getLegacyVocalflowDbPath,
+  resolveUserPaths,
+} from "./paths";
+import {
+  currentUserScope,
+  DEFAULT_SINGLE_SCOPE,
+  type UserScope,
+} from "./userContext";
 
 // Server-only SQLite access. Prefers better-sqlite3 and falls back to the
 // built-in node:sqlite module when the native binding is unavailable.
@@ -18,22 +29,75 @@ export interface DbStatement {
 export interface DbHandle {
   prepare(sql: string): DbStatement;
   exec(sql: string): void;
+  close(): void;
+}
+
+interface PoolEntry {
+  key: string;
+  userId: string;
+  storageRoot: "legacy" | "users";
+  dbPath: string;
+  handle: DbHandle;
+  engine: string;
+  lastUsedAt: number;
+  pins: number;
+  closing: boolean;
+}
+
+interface DbPoolState {
+  entries: Map<string, PoolEntry>;
+  lastEngine: string;
+  sweepTimer: ReturnType<typeof setInterval> | null;
+  multiUserStrictGuard: (() => boolean) | null;
+}
+
+const DB_POOL_KEY = Symbol.for("voxshelf.dbPool");
+const globalStore = globalThis as Record<symbol, DbPoolState | undefined>;
+
+function getPool(): DbPoolState {
+  let state = globalStore[DB_POOL_KEY];
+  if (!state) {
+    state = {
+      entries: new Map<string, PoolEntry>(),
+      lastEngine: "none",
+      sweepTimer: null,
+      multiUserStrictGuard: null,
+    };
+    globalStore[DB_POOL_KEY] = state;
+  }
+  return state;
+}
+
+function maxOpenUserDbs(): number {
+  const parsed = Number.parseInt(process.env.MAX_OPEN_USER_DBS || "", 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 32;
+}
+
+function idleDbTtlMs(): number {
+  const parsed = Number.parseInt(process.env.IDLE_DB_TTL_MS || "", 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 5 * 60_000;
 }
 
 // Indirect require keeps the optional native binding out of the bundler graph.
+// Falls back to createRequire under native ESM (e.g. node --experimental-strip-types).
 function tryRequire(name: string): unknown {
   try {
     const req = eval("require") as (n: string) => unknown;
     return req(name);
   } catch {
-    return null;
+    try {
+      const req = createRequire(path.join(process.cwd(), "package.json"));
+      return req(name);
+    } catch {
+      return null;
+    }
   }
 }
 
-function openBetterSqlite3(): DbHandle | null {
+function openBetterSqlite3(filePath: string): DbHandle | null {
   try {
     const Database = tryRequire("better-sqlite3") as (new (
-      path: string,
+      file: string,
     ) => {
       pragma(s: string): void;
       prepare(sql: string): {
@@ -42,11 +106,13 @@ function openBetterSqlite3(): DbHandle | null {
         all(...p: unknown[]): Record<string, unknown>[];
       };
       exec(sql: string): void;
+      close(): void;
     }) | null;
     if (!Database) return null;
-    const db = new Database(DB_PATH);
+    const db = new Database(filePath);
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
+    db.pragma("busy_timeout = 5000");
     return {
       prepare: (sql: string) => {
         const st = db.prepare(sql);
@@ -63,17 +129,19 @@ function openBetterSqlite3(): DbHandle | null {
         };
       },
       exec: (sql: string) => db.exec(sql),
+      close: () => db.close(),
     };
   } catch {
     return null;
   }
 }
 
-function openNodeSqlite(): DbHandle | null {
+function openNodeSqlite(filePath: string): DbHandle | null {
   try {
     const mod = tryRequire("node:sqlite") as {
-      DatabaseSync: new (path: string) => {
+      DatabaseSync: new (file: string) => {
         exec(sql: string): void;
+        close(): void;
         prepare(sql: string): {
           run(...p: unknown[]): { changes: unknown; lastInsertRowid: unknown };
           get(...p: unknown[]): Record<string, unknown> | undefined | null;
@@ -82,8 +150,10 @@ function openNodeSqlite(): DbHandle | null {
       };
     } | null;
     if (!mod?.DatabaseSync) return null;
-    const db = new mod.DatabaseSync(DB_PATH);
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    const db = new mod.DatabaseSync(filePath);
+    db.exec(
+      "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+    );
     return {
       prepare: (sql: string) => {
         const st = db.prepare(sql);
@@ -100,10 +170,24 @@ function openNodeSqlite(): DbHandle | null {
         };
       },
       exec: (sql: string) => db.exec(sql),
+      close: () => db.close(),
     };
   } catch {
     return null;
   }
+}
+
+export function openSqliteFile(filePath: string): {
+  handle: DbHandle;
+  engine: string;
+} {
+  const b3 = openBetterSqlite3(filePath);
+  if (b3) return { handle: b3, engine: "better-sqlite3" };
+  const ns = openNodeSqlite(filePath);
+  if (ns) return { handle: ns, engine: "node:sqlite" };
+  throw new Error(
+    "No SQLite driver available (better-sqlite3 and node:sqlite both failed to load).",
+  );
 }
 
 const SCHEMA = `
@@ -288,7 +372,6 @@ const MIGRATIONS: Migration[] = [
     version: 3,
     name: "add_extensible_metadata_json_columns",
     up: (db) => {
-      // Extensible JSON metadata column on all core entities for future-proof feature expansion
       addColumnIfNotExists(
         db,
         "documents",
@@ -373,8 +456,6 @@ const MIGRATIONS: Migration[] = [
         );
         CREATE INDEX IF NOT EXISTS idx_tombstones_time ON _sync_tombstones(deleted_at);
       `);
-      // Per-row write stamps so two-way sync can order concurrent edits.
-      // Existing rows inherit created_at (same ISO format, comparable).
       for (const table of [
         "bookmarks",
         "highlights",
@@ -469,46 +550,184 @@ function runMigrations(db: DbHandle): void {
   ).run(String(latest), now);
 }
 
-let handle: DbHandle | null = null;
-let engine = "none";
-
-export function dbEngine(): string {
-  return engine;
-}
-
 /** One-time upgrade: copy a pre-rename vocalflow.db (+WAL) to voxshelf.db. */
-function migrateLegacyDb(): void {
-  if (DB_PATH === LEGACY_DB_PATH) return;
+function migrateLegacyDb(targetDbPath: string, legacyDbPath: string): void {
+  if (targetDbPath === legacyDbPath) return;
   try {
-    if (existsSync(DB_PATH) || !existsSync(LEGACY_DB_PATH)) return;
+    if (existsSync(targetDbPath) || !existsSync(legacyDbPath)) return;
     for (const suffix of ["", "-wal", "-shm"]) {
-      const src = LEGACY_DB_PATH + suffix;
-      if (existsSync(src)) copyFileSync(src, DB_PATH + suffix);
+      const src = legacyDbPath + suffix;
+      if (existsSync(src)) copyFileSync(src, targetDbPath + suffix);
     }
-    console.log(`Migrated legacy database ${LEGACY_DB_PATH} to ${DB_PATH}.`);
+    console.log(`Migrated legacy database ${legacyDbPath} to ${targetDbPath}.`);
   } catch (err) {
     console.error("Legacy database migration failed:", err);
   }
 }
 
-export function getDb(): DbHandle {
-  if (!handle) {
-    ensureDirs();
-    migrateLegacyDb();
-    handle = openBetterSqlite3();
-    engine = handle ? "better-sqlite3" : "none";
-    if (!handle) {
-      handle = openNodeSqlite();
-      engine = handle ? "node:sqlite" : "none";
-    }
-    if (!handle) {
-      throw new Error(
-        "No SQLite driver available (better-sqlite3 and node:sqlite both failed to load).",
-      );
-    }
-    runMigrations(handle);
+function closeEntry(entry: PoolEntry): void {
+  if (entry.closing) return;
+  entry.closing = true;
+  const pool = getPool();
+  pool.entries.delete(entry.key);
+  try {
+    entry.handle.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+    // Ignore checkpoint errors during teardown.
   }
-  return handle;
+  try {
+    entry.handle.close();
+  } catch {
+    // Ignore close errors.
+  }
+}
+
+function evictLruIfNeeded(): void {
+  const pool = getPool();
+  const limit = maxOpenUserDbs();
+  while (pool.entries.size > limit) {
+    let oldest: PoolEntry | null = null;
+    for (const entry of pool.entries.values()) {
+      if (entry.pins > 0 || entry.closing || entry.storageRoot === "legacy") {
+        continue;
+      }
+      if (!oldest || entry.lastUsedAt < oldest.lastUsedAt) {
+        oldest = entry;
+      }
+    }
+    if (!oldest) break;
+    closeEntry(oldest);
+  }
+}
+
+export function sweepIdleUserDbs(now = Date.now()): number {
+  const pool = getPool();
+  const ttl = idleDbTtlMs();
+  let evicted = 0;
+  for (const entry of Array.from(pool.entries.values())) {
+    if (entry.pins > 0 || entry.closing || entry.storageRoot === "legacy") {
+      continue;
+    }
+    if (now - entry.lastUsedAt > ttl) {
+      closeEntry(entry);
+      evicted += 1;
+    }
+  }
+  return evicted;
+}
+
+function ensureSweepTimer(): void {
+  const pool = getPool();
+  if (pool.sweepTimer) return;
+  const timer = setInterval(() => {
+    sweepIdleUserDbs();
+  }, 60_000);
+  timer.unref?.();
+  pool.sweepTimer = timer;
+}
+
+export function setMultiUserStrictGuard(fn: (() => boolean) | null): void {
+  getPool().multiUserStrictGuard = fn;
+}
+
+function resolveActiveScope(): Pick<UserScope, "userId" | "storageRoot"> {
+  const scope = currentUserScope();
+  if (scope) return scope;
+  const guard = getPool().multiUserStrictGuard;
+  if (guard && guard()) {
+    throw new Error("Missing user scope in multi-user mode.");
+  }
+  return DEFAULT_SINGLE_SCOPE;
+}
+
+function getPoolEntry(
+  scope: Pick<UserScope, "userId" | "storageRoot">,
+): PoolEntry {
+  const pool = getPool();
+  const paths = resolveUserPaths(scope.userId, scope.storageRoot);
+  const resolvedPath = path.resolve(paths.dbPath);
+  const key = `${scope.userId}:${resolvedPath}`;
+
+  const existing = pool.entries.get(key);
+  if (existing && !existing.closing) {
+    existing.lastUsedAt = Date.now();
+    return existing;
+  }
+
+  ensureDirs(paths);
+  if (scope.storageRoot === "legacy") {
+    migrateLegacyDb(paths.dbPath, getLegacyVocalflowDbPath());
+  }
+
+  const { handle, engine } = openSqliteFile(paths.dbPath);
+  runMigrations(handle);
+
+  const entry: PoolEntry = {
+    key,
+    userId: scope.userId,
+    storageRoot: scope.storageRoot,
+    dbPath: resolvedPath,
+    handle,
+    engine,
+    lastUsedAt: Date.now(),
+    pins: 0,
+    closing: false,
+  };
+  pool.entries.set(key, entry);
+  pool.lastEngine = engine;
+  ensureSweepTimer();
+  evictLruIfNeeded();
+  return entry;
+}
+
+export function dbEngine(): string {
+  return getPool().lastEngine;
+}
+
+export function getOpenUserDbCount(): number {
+  return getPool().entries.size;
+}
+
+export function getPooledDbIfOpen(
+  userId: string,
+  storageRoot: "legacy" | "users",
+): DbHandle | null {
+  const paths = resolveUserPaths(userId, storageRoot);
+  const key = `${userId}:${path.resolve(paths.dbPath)}`;
+  const entry = getPool().entries.get(key);
+  if (!entry || entry.closing) return null;
+  entry.lastUsedAt = Date.now();
+  return entry.handle;
+}
+
+export function getDbForUser(
+  scope: Pick<UserScope, "userId" | "storageRoot">,
+): DbHandle {
+  return getPoolEntry(scope).handle;
+}
+
+export function getDb(): DbHandle {
+  return getPoolEntry(resolveActiveScope()).handle;
+}
+
+export function evictUserDb(userId: string): void {
+  const pool = getPool();
+  for (const entry of Array.from(pool.entries.values())) {
+    if (entry.userId === userId) {
+      closeEntry(entry);
+    }
+  }
+}
+
+export function closeAllUserDbs(): void {
+  const pool = getPool();
+  for (const entry of Array.from(pool.entries.values())) {
+    closeEntry(entry);
+  }
+  if (pool.sweepTimer) {
+    clearInterval(pool.sweepTimer);
+    pool.sweepTimer = null;
+  }
 }
 
 export function dbGet<T>(sql: string, ...params: unknown[]): T | undefined {
@@ -525,22 +744,26 @@ export function dbRun(sql: string, ...params: unknown[]): RunResult {
 
 /**
  * Run `fn` inside a single SQLite transaction (all-or-nothing).
- * Rolls back and rethrows on any error.
+ * Pins the pooled DB handle so LRU eviction cannot close it mid-transaction.
  */
 export function dbTransaction<T>(fn: () => T): T {
-  const db = getDb();
-  db.exec("BEGIN IMMEDIATE");
+  const entry = getPoolEntry(resolveActiveScope());
+  entry.pins += 1;
+  entry.handle.exec("BEGIN IMMEDIATE");
   try {
     const out = fn();
-    db.exec("COMMIT");
+    entry.handle.exec("COMMIT");
     return out;
   } catch (err) {
     try {
-      db.exec("ROLLBACK");
+      entry.handle.exec("ROLLBACK");
     } catch {
       // Ignore rollback errors; the original error is what matters.
     }
     throw err;
+  } finally {
+    entry.pins = Math.max(0, entry.pins - 1);
+    entry.lastUsedAt = Date.now();
   }
 }
 

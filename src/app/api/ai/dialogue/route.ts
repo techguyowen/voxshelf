@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentDetail, saveDocumentDialogue } from "@/lib/documents";
 import { analyzeDocumentDialogue } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
@@ -11,9 +11,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /** GET /api/ai/dialogue?documentId=… — retrieve current dialogue analysis */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const documentId = req.nextUrl.searchParams.get("documentId") || "";
     if (!documentId) return apiError("documentId is required.", 400);
@@ -26,12 +24,10 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** POST /api/ai/dialogue — { documentId: string, key?: string } */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       documentId?: string;
@@ -67,12 +63,10 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** PUT /api/ai/dialogue — { documentId: string, characters?: CharacterVoiceAssignment[], enabled?: boolean } */
-export async function PUT(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const PUT = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       documentId?: string;
@@ -137,4 +131,4 @@ export async function PUT(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

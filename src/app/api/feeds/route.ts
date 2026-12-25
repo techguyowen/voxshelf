@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import {
   deleteFeed,
   importFeedItem,
@@ -18,9 +18,7 @@ export const dynamic = "force-dynamic";
  * GET /api/feeds?feedId=&unread=1
  * Returns { feeds, items }
  */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
 
   try {
     const sp = req.nextUrl.searchParams;
@@ -39,15 +37,13 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /**
  * POST /api/feeds
  * Handles actions: subscribe, refresh, import, delete, mark-read
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
 
   try {
     const body = (await req.json()) as {
@@ -107,4 +103,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

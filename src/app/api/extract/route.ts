@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { cleanupText } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
 import { countWords, splitSentences } from "@/lib/text";
@@ -29,9 +29,7 @@ function extOf(name: string): string {
  * Optional fields: cleanup ("1"), ocrMode ("auto"|"local"|"ai"), key.
  * Returns extracted { title, author, text, ... } without saving.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const form = await req.formData();
     const key = asString(form.get("key")) || undefined;
@@ -135,7 +133,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 function asString(v: FormDataEntryValue | null): string {
   return typeof v === "string" ? v : "";

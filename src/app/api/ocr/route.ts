@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { cleanupText } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
 import { runOcr, type OcrMode } from "@/lib/extract/ocr";
@@ -14,9 +14,7 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
  * POST /api/ocr — multipart form with an image `file`.
  * Optional: mode ("auto"|"local"|"ai"), cleanup ("1"), key.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const form = await req.formData();
     const file = form.get("file");
@@ -48,4 +46,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

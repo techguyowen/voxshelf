@@ -877,9 +877,20 @@ export function importAllData(data: ExportData): { imported: number; skipped: nu
     }
     const ts = nowIso();
     const fullText = doc.sentences.map((s) => s.text).join(" ");
+    // Strip originalAudioPath from imported audioNotes metadata so untrusted JSON
+    // cannot point to arbitrary files on disk.
+    const sanitizedMeta: Record<string, unknown> = {};
+    if (doc.audioNotes && typeof doc.audioNotes === "object") {
+      const { originalAudioPath: _stripped, ...rest } = doc.audioNotes;
+      void _stripped;
+      Object.assign(sanitizedMeta, rest);
+    }
+    if (doc.dialogueActing && typeof doc.dialogueActing === "object") {
+      sanitizedMeta.dialogueActing = doc.dialogueActing;
+    }
     dbRun(
-      `INSERT INTO documents (id, title, author, source_type, source_url, full_text, total_chars, word_count, sentence_count, voice, style_prompt, speed, folder_id, tags, progress_sentence_index, progress_char_offset, progress_updated_at, is_archived, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO documents (id, title, author, source_type, source_url, full_text, total_chars, word_count, sentence_count, voice, style_prompt, speed, folder_id, tags, progress_sentence_index, progress_char_offset, progress_updated_at, is_archived, created_at, updated_at, metadata)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       doc.id,
       String(doc.title || "Untitled").slice(0, 300),
       doc.author || null,
@@ -900,6 +911,7 @@ export function importAllData(data: ExportData): { imported: number; skipped: nu
       doc.isArchived ? 1 : 0,
       doc.createdAt || ts,
       doc.updatedAt || ts,
+      JSON.stringify(sanitizedMeta),
     );
     const stmt = getDb().prepare(
       "INSERT INTO sentences (doc_id, idx, text, char_start, char_end, audio_hash, audio_duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",

@@ -10,10 +10,10 @@ export interface LocalAiDiscovery {
   localLlmModels: LocalModelInfo[];
 }
 
-let discCache: { at: number; value: LocalAiDiscovery } | null = null;
+const discCache = new Map<string, { at: number; value: LocalAiDiscovery }>();
 
 export function clearLocalAiCache(): void {
-  discCache = null;
+  discCache.clear();
 }
 
 async function fetchJson(url: string, timeoutMs: number, init?: RequestInit): Promise<{ ok: boolean; status: number; json: unknown; text: string }> {
@@ -29,9 +29,11 @@ async function fetchJson(url: string, timeoutMs: number, init?: RequestInit): Pr
 }
 
 export async function discoverLocalAiServers(): Promise<LocalAiDiscovery> {
-  if (discCache && Date.now() - discCache.at < 5000) return discCache.value;
   const ollamaUrl = getOllamaUrl().replace(/\/+$/, "");
   const localLlmUrl = getLocalLlmUrl().replace(/\/+$/, "");
+  const cacheKey = `${ollamaUrl}|${localLlmUrl}`;
+  const cached = discCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 5000) return cached.value;
   let ollamaModels: LocalModelInfo[] = [];
   let ollamaOnline = false;
   try {
@@ -57,7 +59,7 @@ export async function discoverLocalAiServers(): Promise<LocalAiDiscovery> {
     }
   } catch { localLlmOnline = false; }
   const value: LocalAiDiscovery = { ollamaOnline, ollamaUrl, ollamaModels, localLlmOnline, localLlmUrl, localLlmModels };
-  discCache = { at: Date.now(), value };
+  discCache.set(cacheKey, { at: Date.now(), value });
   return value;
 }
 

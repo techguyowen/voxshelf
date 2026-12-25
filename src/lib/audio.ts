@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { AUDIO_DIR } from "./paths";
+import { currentPaths } from "./paths";
 import { normalizeToWav24kMono, TARGET_SAMPLE_RATE } from "./audioResample";
 import path from "path";
 
@@ -10,7 +10,7 @@ export function audioKey(text: string, voice: string, style: string): string {
 }
 
 export function audioFilePath(hash: string): string {
-  return path.join(AUDIO_DIR, `${hash}.wav`);
+  return path.join(currentPaths().audioDir, `${hash}.wav`);
 }
 
 export interface WavInfo {

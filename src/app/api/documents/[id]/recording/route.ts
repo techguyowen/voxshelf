@@ -2,10 +2,10 @@ import { createReadStream, existsSync, readdirSync, statSync } from "fs";
 import path from "path";
 import { Readable } from "node:stream";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentDetail } from "@/lib/documents";
 import { apiError, toApiError } from "@/lib/http";
-import { RECORDINGS_DIR } from "@/lib/paths";
+import { currentPaths, isPathInside } from "@/lib/paths";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,19 +34,19 @@ function inferMimeType(filePath: string, fallback = "audio/webm"): string {
   }
 }
 
-function findRecordingFile(docId: string, recordedPath?: string | null): string | null {
-  if (recordedPath && existsSync(recordedPath)) {
+function findRecordingFile(docId: string, recordingsDir: string, recordedPath?: string | null): string | null {
+  if (recordedPath && isPathInside(recordingsDir, recordedPath) && existsSync(recordedPath)) {
     return recordedPath;
   }
-  if (!existsSync(RECORDINGS_DIR)) return null;
+  if (!existsSync(recordingsDir)) return null;
 
   try {
-    const files = readdirSync(RECORDINGS_DIR);
+    const files = readdirSync(recordingsDir);
     const match = files.find(
       (f) => f.startsWith(`${docId}_recording`) || f.startsWith(`${docId}.`),
     );
     if (match) {
-      const full = path.join(RECORDINGS_DIR, match);
+      const full = path.join(recordingsDir, match);
       if (existsSync(full)) return full;
     }
   } catch {
@@ -59,19 +59,15 @@ function findRecordingFile(docId: string, recordedPath?: string | null): string 
  * GET /api/documents/[id]/recording — stream the saved raw audio recording
  * with HTTP Range (status 206) support for instant audio seeking and scrubbing.
  */
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
 
   try {
     const { id } = await params;
     const doc = getDocumentDetail(id);
     if (!doc) return apiError("Document not found.", 404);
 
-    const filePath = findRecordingFile(id, doc.audioNotes?.originalAudioPath);
+    const recordingsDir = currentPaths().recordingsDir;
+    const filePath = findRecordingFile(id, recordingsDir, doc.audioNotes?.originalAudioPath);
     if (!filePath) {
       return apiError("Audio recording not found for this document.", 404);
     }
@@ -107,7 +103,8 @@ export async function GET(
               "Content-Length": String(chunkSize),
               "Content-Type": mimeType,
               "Content-Disposition": `inline; filename="${filename}"`,
-              "Cache-Control": "public, max-age=31536000, immutable",
+              "Cache-Control": "private, max-age=31536000, immutable",
+              Vary: "Cookie, Authorization",
             },
           });
         }
@@ -132,28 +129,25 @@ export async function GET(
         "Content-Length": String(totalSize),
         "Content-Type": mimeType,
         "Content-Disposition": `inline; filename="${filename}"`,
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": "private, max-age=31536000, immutable",
+        Vary: "Cookie, Authorization",
       },
     });
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** HEAD /api/documents/[id]/recording — metadata for audio scrubbing. */
-export async function HEAD(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const HEAD = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
 
   try {
     const { id } = await params;
     const doc = getDocumentDetail(id);
     if (!doc) return apiError("Document not found.", 404);
 
-    const filePath = findRecordingFile(id, doc.audioNotes?.originalAudioPath);
+    const recordingsDir = currentPaths().recordingsDir;
+    const filePath = findRecordingFile(id, recordingsDir, doc.audioNotes?.originalAudioPath);
     if (!filePath) {
       return apiError("Audio recording not found.", 404);
     }
@@ -173,4 +167,4 @@ export async function HEAD(
   } catch (err) {
     return toApiError(err);
   }
-}
+});

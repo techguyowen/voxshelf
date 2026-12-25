@@ -219,6 +219,11 @@ export interface PublicSettings {
   ollamaUrl: string;
   localLlmUrl: string;
   localTtsUrl: string;
+  personalKeyConfigured?: boolean;
+  canUseServerGeminiKey?: boolean;
+  canEditLocalServers?: boolean;
+  isAdmin?: boolean;
+  multiUser?: boolean;
 }
 
 export interface CacheStats {
@@ -476,10 +481,78 @@ export interface SyncRemoveResult {
   removedFolders: string[];
 }
 
-export interface AuthStatus {
-  locked: boolean;
-  authed: boolean;
+export type UserRole = "admin" | "user";
+export type UserAuthSource = "local" | "proxy";
+export type AuthMode = "open" | "api-key" | "multi-user";
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  authSource: UserAuthSource;
+  disabled: boolean;
+  allowServerGeminiKey: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
 }
+
+export interface AdminUserSummary extends PublicUser {
+  docCount: number;
+  storageRoot: "legacy" | "users";
+}
+
+export interface ApiTokenSummary {
+  id: string;
+  label: string;
+  tokenPrefix: string;
+  scopes: ("sync" | "api")[];
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export type AuthStatus =
+  | {
+      mode: "open";
+      locked: false;
+      authed: true;
+      user: null;
+      canEnableMultiUser: true;
+    }
+  | {
+      mode: "api-key";
+      locked: true;
+      authed: boolean;
+      user: null;
+      canEnableMultiUser: boolean;
+    }
+  | {
+      mode: "multi-user";
+      state: "setup-required";
+      locked: true;
+      authed: false;
+      user: null;
+    }
+  | {
+      mode: "multi-user";
+      state: "unauthenticated";
+      locked: true;
+      authed: false;
+      user: null;
+      registrationOpen: boolean;
+      proxyOnly: boolean;
+    }
+  | {
+      mode: "multi-user";
+      state: "authenticated";
+      locked: true;
+      authed: true;
+      user: PublicUser;
+      via: "session" | "proxy-header";
+      registrationOpen: boolean;
+    };
 
 export interface Feed {
   id: string;

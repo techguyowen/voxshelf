@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
-import { toApiError } from "@/lib/http";
+import { isMultiUser, withUser } from "@/lib/auth";
+import { apiError, toApiError } from "@/lib/http";
 import { clearLocalAiCache } from "@/lib/localAi";
 import { clearLocalTtsCache } from "@/lib/localTts";
 import {
@@ -17,23 +17,19 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** GET /api/settings — public settings (never includes the API key). */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     return NextResponse.json(getPublicSettings());
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /**
  * PUT /api/settings — { geminiApiKey?, defaultVoice?, defaultSpeed?,
  * ttsModel?, textModel? }. Empty-string geminiApiKey clears the stored key.
  */
-export async function PUT(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const PUT = withUser(async (req: NextRequest, _ctx, user) => {
   try {
     const body = (await req.json()) as {
       geminiApiKey?: string;
@@ -45,6 +41,15 @@ export async function PUT(req: NextRequest) {
       localLlmUrl?: string;
       localTtsUrl?: string;
     };
+    if (
+      isMultiUser() &&
+      user.role !== "admin" &&
+      (body.ollamaUrl !== undefined ||
+        body.localLlmUrl !== undefined ||
+        body.localTtsUrl !== undefined)
+    ) {
+      return apiError("Only administrators can change local server URLs.", 403);
+    }
     if (body.geminiApiKey !== undefined) {
       setSetting("gemini_api_key", body.geminiApiKey.trim());
     }
@@ -81,4 +86,4 @@ export async function PUT(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

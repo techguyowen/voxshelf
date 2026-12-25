@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { dbRun } from "@/lib/db";
 import { apiError, toApiError } from "@/lib/http";
 
@@ -15,9 +15,7 @@ interface SessionBody {
 }
 
 /** POST /api/stats/session — record a reading/listening session ping. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as SessionBody;
     if (!body.docId || typeof body.docId !== "string") {
@@ -53,4 +51,4 @@ export async function POST(req: NextRequest) {
     }
     return toApiError(err);
   }
-}
+});

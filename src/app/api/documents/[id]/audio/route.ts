@@ -1,6 +1,6 @@
 import { readFileSync } from "fs";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getCachedAudio } from "@/lib/audioCache";
 import { audioFilePath, concatWavs } from "@/lib/audio";
 import { getDocumentDetail, updateSentenceAudio } from "@/lib/documents";
@@ -16,9 +16,7 @@ export const maxDuration = 300;
  * GET /api/documents/[id]/audio — stitch all sentence audio into one WAV.
  * Missing sentences are synthesized on demand. ?download=1 forces attachment.
  */
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
   try {
     const { id } = await params;
     const doc = getDocumentDetail(id);
@@ -56,4 +54,4 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   } catch (err) {
     return toApiError(err);
   }
-}
+});

@@ -5,7 +5,7 @@ import {
   updateDocument,
   type UpdateDocumentPatch,
 } from "@/lib/documents";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 
 export const runtime = "nodejs";
@@ -14,9 +14,7 @@ export const dynamic = "force-dynamic";
 type Params = { params: Promise<{ id: string }> };
 
 /** GET /api/documents/[id] — full detail incl. sentences + bookmarks. */
-export async function GET(req: NextRequest, { params }: Params) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser<Params>(async (req, { params }, _user) => {
   try {
     const { id } = await params;
     const doc = getDocumentDetail(id);
@@ -25,12 +23,10 @@ export async function GET(req: NextRequest, { params }: Params) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** PATCH /api/documents/[id] — update title/voice/speed/tags/progress/archived. */
-export async function PATCH(req: NextRequest, { params }: Params) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const PATCH = withUser<Params>(async (req, { params }, _user) => {
   try {
     const { id } = await params;
     const patch = (await req.json()) as UpdateDocumentPatch;
@@ -40,12 +36,10 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** DELETE /api/documents/[id] */
-export async function DELETE(req: NextRequest, { params }: Params) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const DELETE = withUser<Params>(async (req, { params }, _user) => {
   try {
     const { id } = await params;
     if (!deleteDocument(id)) return apiError("Document not found.", 404);
@@ -53,4 +47,4 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

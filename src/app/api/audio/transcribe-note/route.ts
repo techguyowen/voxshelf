@@ -2,11 +2,11 @@ import { writeFileSync } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { createDocument } from "@/lib/documents";
 import { transcribeAndNoteAudio, generateNotesFromTranscript } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
-import { RECORDINGS_DIR, ensureDirs } from "@/lib/paths";
+import { currentPaths, ensureDirs } from "@/lib/paths";
 import type { AudioNoteMetadata, AudioNoteMode, AudioTranscribeAndNoteResult } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -70,11 +70,10 @@ function parseTags(raw: unknown): string[] {
  * - key: optional explicit Gemini API key
  * - durationMs: optional duration in ms
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
 
   try {
+    const { recordingsDir } = currentPaths();
     ensureDirs();
 
     const formData = await req.formData();
@@ -107,7 +106,7 @@ export async function POST(req: NextRequest) {
 
     const docId = randomUUID();
     const recordingFilename = `${docId}_recording.${ext}`;
-    const recordingPath = path.join(RECORDINGS_DIR, recordingFilename);
+    const recordingPath = path.join(recordingsDir, recordingFilename);
 
     // Save audio recording permanently to disk
     writeFileSync(recordingPath, buffer);
@@ -187,4 +186,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

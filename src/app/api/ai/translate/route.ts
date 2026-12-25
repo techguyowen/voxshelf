@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentDetail } from "@/lib/documents";
 import { translateSentencesBatch } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
@@ -30,9 +30,7 @@ function loadCached(documentId: string, language: string): DocumentTranslation |
 }
 
 /** GET /api/ai/translate?documentId=...&language=... — cached translation. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const sp = req.nextUrl.searchParams;
     const documentId = sp.get("documentId") || "";
@@ -44,12 +42,10 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** POST /api/ai/translate — translate a sentence range, caching results. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       documentId?: string;
@@ -103,4 +99,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 import { collectDocsByIds, SYNC_VERSION } from "@/lib/sync";
 
@@ -10,9 +10,7 @@ export const dynamic = "force-dynamic";
  * POST /api/sync/fetch — { v, ids } full rows for explicit docs
  * (+ their folders and annotations). Powers selective download.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as { v?: number; ids?: unknown };
     if (body.v !== SYNC_VERSION) {
@@ -31,4 +29,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+}, { requiredScope: "sync" });

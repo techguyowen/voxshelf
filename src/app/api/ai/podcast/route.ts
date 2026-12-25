@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentDetail, getDocumentText } from "@/lib/documents";
 import { apiError, toApiError } from "@/lib/http";
 import { generatePodcast, listPodcasts } from "@/lib/podcast";
@@ -9,9 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /** GET /api/ai/podcast?documentId=… — list saved podcast episodes for a document. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const documentId = req.nextUrl.searchParams.get("documentId") || "";
     if (!documentId) return apiError("documentId is required.", 400);
@@ -21,12 +19,10 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** POST /api/ai/podcast — { documentId, saveAsDocument?, key? } */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       documentId?: string;
@@ -46,4 +42,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

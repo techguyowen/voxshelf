@@ -1,8 +1,10 @@
 import { spawnSync } from "child_process";
 import { NextResponse } from "next/server";
+import { isMultiUser } from "@/lib/auth";
 import { dbEngine, getDb } from "@/lib/db";
 import { discoverLocalAiServers } from "@/lib/localAi";
 import { detectLocalTtsCapabilities } from "@/lib/localTts";
+import { getAuthDb } from "@/lib/users";
 import { APP_VERSION } from "@/lib/version";
 
 export const runtime = "nodejs";
@@ -22,7 +24,11 @@ function ffmpegAvailable(): boolean {
 
 export async function GET() {
   try {
-    getDb().prepare("SELECT 1").get();
+    if (isMultiUser()) {
+      getAuthDb().prepare("SELECT 1").get();
+    } else {
+      getDb().prepare("SELECT 1").get();
+    }
     const [ttsCaps, ai] = await Promise.all([
       detectLocalTtsCapabilities().catch(() => null),
       discoverLocalAiServers().catch(() => null),

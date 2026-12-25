@@ -1,5 +1,6 @@
 import { dbAll } from "./db";
 import type { PronunciationRule } from "./types";
+import { currentUserId } from "./userContext";
 
 interface RuleRow {
   id: string;
@@ -31,15 +32,21 @@ export function loadPronunciationRules(): PronunciationRule[] {
   }
 }
 
-// Short-lived cache so pre-render loops don't hit SQLite per sentence.
-let ruleCache: { at: number; rules: PronunciationRule[] } | null = null;
+// Short-lived per-user cache so pre-render loops don't hit SQLite per sentence.
+const ruleCacheByUser = new Map<string, { at: number; rules: PronunciationRule[] }>();
 const RULE_CACHE_MS = 10_000;
 
+export function invalidatePronunciationCache(userId = currentUserId()): void {
+  ruleCacheByUser.delete(userId);
+}
+
 export function loadPronunciationRulesCached(): PronunciationRule[] {
+  const userId = currentUserId();
   const now = Date.now();
-  if (ruleCache && now - ruleCache.at < RULE_CACHE_MS) return ruleCache.rules;
+  const cached = ruleCacheByUser.get(userId);
+  if (cached && now - cached.at < RULE_CACHE_MS) return cached.rules;
   const rules = loadPronunciationRules();
-  ruleCache = { at: now, rules };
+  ruleCacheByUser.set(userId, { at: now, rules });
   return rules;
 }
 

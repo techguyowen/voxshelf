@@ -1,5 +1,6 @@
 import path from "path";
 import { mkdirSync } from "fs";
+import { currentUserScope } from "./userContext";
 
 /** Root data directory for the sqlite db + audio cache (persisted volume). */
 export const DATA_DIR: string =
@@ -17,9 +18,94 @@ export const UPLOAD_DIR: string = path.join(DATA_DIR, "uploads");
 
 export const RECORDINGS_DIR: string = path.join(DATA_DIR, "recordings");
 
-export function ensureDirs(): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-  mkdirSync(AUDIO_DIR, { recursive: true });
-  mkdirSync(UPLOAD_DIR, { recursive: true });
-  mkdirSync(RECORDINGS_DIR, { recursive: true });
+export interface UserPaths {
+  userId: string;
+  baseDir: string;
+  dbPath: string;
+  audioDir: string;
+  uploadDir: string;
+  recordingsDir: string;
+}
+
+const USER_ID_RE = /^(default|usr_[0-9a-f-]{36})$/;
+
+export function getDataDir(): string {
+  return process.env.DATA_DIR || DATA_DIR;
+}
+
+export function getLegacyTargetDbPath(): string {
+  return process.env.DB_PATH || path.join(getDataDir(), "voxshelf.db");
+}
+
+export function getLegacyVocalflowDbPath(): string {
+  return path.join(getDataDir(), "vocalflow.db");
+}
+
+export function getAuthDbPath(): string {
+  return path.join(getDataDir(), "auth.db");
+}
+
+export function getUsersDir(): string {
+  return path.join(getDataDir(), "users");
+}
+
+export function isValidUserId(id: string): boolean {
+  return USER_ID_RE.test(id);
+}
+
+export function resolveUserPaths(
+  userId: string,
+  storageRoot?: "legacy" | "users",
+): UserPaths {
+  if (!isValidUserId(userId)) {
+    throw new Error(`Invalid userId: ${userId}`);
+  }
+  const root = storageRoot ?? (userId === "default" ? "legacy" : "users");
+  if (root === "legacy") {
+    const baseDir = getDataDir();
+    return {
+      userId,
+      baseDir,
+      dbPath: getLegacyTargetDbPath(),
+      audioDir: path.join(baseDir, "audio"),
+      uploadDir: path.join(baseDir, "uploads"),
+      recordingsDir: path.join(baseDir, "recordings"),
+    };
+  }
+  const baseDir = path.join(getUsersDir(), userId);
+  return {
+    userId,
+    baseDir,
+    dbPath: path.join(baseDir, "voxshelf.db"),
+    audioDir: path.join(baseDir, "audio"),
+    uploadDir: path.join(baseDir, "uploads"),
+    recordingsDir: path.join(baseDir, "recordings"),
+  };
+}
+
+export function currentPaths(): UserPaths {
+  const scope = currentUserScope();
+  if (scope) {
+    return resolveUserPaths(scope.userId, scope.storageRoot);
+  }
+  return resolveUserPaths("default", "legacy");
+}
+
+export function ensureDirs(paths?: UserPaths): void {
+  const p = paths ?? currentPaths();
+  mkdirSync(p.baseDir, { recursive: true });
+  mkdirSync(p.audioDir, { recursive: true });
+  mkdirSync(p.uploadDir, { recursive: true });
+  mkdirSync(p.recordingsDir, { recursive: true });
+}
+
+export function ensureAuthDir(): void {
+  mkdirSync(path.dirname(getAuthDbPath()), { recursive: true });
+}
+
+export function isPathInside(parentDir: string, candidatePath: string): boolean {
+  const parent = path.resolve(parentDir);
+  const candidate = path.resolve(candidatePath);
+  const prefix = parent.endsWith(path.sep) ? parent : parent + path.sep;
+  return candidate.startsWith(prefix);
 }

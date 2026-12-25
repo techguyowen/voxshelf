@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withAdmin } from "@/lib/auth";
 import { dbGet } from "@/lib/db";
 import { deleteDocumentLocal, deleteFolderLocal } from "@/lib/documents";
 import { apiError, toApiError } from "@/lib/http";
@@ -13,9 +13,7 @@ export const dynamic = "force-dynamic";
  * only (no tombstones: the peer keeps everything) and shrinks the pick.
  * Folders with no remaining local docs are removed locally too.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withAdmin(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as { docIds?: unknown; folderIds?: unknown };
     const cleanIds = (v: unknown): string[] =>
@@ -50,4 +48,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

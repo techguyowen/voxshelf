@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withAdmin } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 import {
   getSyncStatus,
@@ -15,9 +15,7 @@ export const dynamic = "force-dynamic";
  * Empty serverUrl disables remote sync (standalone local mode).
  * A successful save kicks off a background cycle.
  */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withAdmin(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       serverUrl?: unknown;
@@ -70,4 +68,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

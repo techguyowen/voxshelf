@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { dbAll } from "@/lib/db";
 import { toApiError } from "@/lib/http";
 import type { DailyStat } from "@/lib/types";
@@ -19,9 +19,7 @@ function dayKey(d: Date): string {
 }
 
 /** GET /api/stats — aggregate listening stats, streak, and 7-day chart. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const rows = dbAll<SessionRow>(
       "SELECT duration_seconds, words_read, speed, created_at FROM reading_sessions ORDER BY created_at ASC",
@@ -79,4 +77,4 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

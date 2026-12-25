@@ -1,23 +1,21 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { dbAll, dbRun, recordTombstone } from "@/lib/db";
 import { apiError, toApiError } from "@/lib/http";
-import { loadPronunciationRules } from "@/lib/pronunciation";
+import { invalidatePronunciationCache, loadPronunciationRules } from "@/lib/pronunciation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** GET /api/pronunciations — list all phonetic substitution rules. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     return NextResponse.json({ rules: loadPronunciationRules() });
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 interface RuleBody {
   id?: string;
@@ -27,9 +25,7 @@ interface RuleBody {
 }
 
 /** POST /api/pronunciations — create or update a rule. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as RuleBody;
     const word = body.word?.trim();
@@ -79,24 +75,24 @@ export async function POST(req: NextRequest) {
         );
       }
     }
+    invalidatePronunciationCache();
     return NextResponse.json({ rules: loadPronunciationRules() });
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** DELETE /api/pronunciations?id=... — remove a rule. */
-export async function DELETE(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const DELETE = withUser(async (req: NextRequest) => {
   try {
     const id = req.nextUrl.searchParams.get("id");
     if (!id) return apiError("id is required.", 400);
     const res = dbRun("DELETE FROM pronunciation_dictionary WHERE id = ?", id);
     if (res.changes === 0) return apiError("Rule not found.", 404);
     recordTombstone("pronunciation_dictionary", id);
+    invalidatePronunciationCache();
     return NextResponse.json({ ok: true });
   } catch (err) {
     return toApiError(err);
   }
-}
+});

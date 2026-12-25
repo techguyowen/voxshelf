@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { exportAudiobook, safeName } from "@/lib/audiobookExport";
 import { getDocumentDetail } from "@/lib/documents";
 import { apiError, toApiError } from "@/lib/http";
@@ -16,12 +16,7 @@ const FORMATS: AudiobookExportFormat[] = ["chapter-zip", "wav", "m4b"];
  * GET /api/documents/[id]/audiobook — chapterized audiobook export.
  * Missing sentence audio is synthesized on demand. ?download=1 forces attachment.
  */
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
   try {
     const { id } = await params;
     const doc = getDocumentDetail(id);
@@ -55,4 +50,4 @@ export async function GET(
   } catch (err) {
     return toApiError(err);
   }
-}
+});

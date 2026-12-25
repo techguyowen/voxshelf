@@ -4,6 +4,7 @@
 // this worker exchanges changes with that peer (usually the Docker server)
 // every SYNC_INTERVAL_MS and on demand. All cursor state is device-local.
 
+import { isMultiUserActive as isMultiUser } from "./users";
 import { dbAll, getSyncMeta, setSyncMeta } from "./db";
 import {
   applyChanges,
@@ -436,6 +437,7 @@ function intervalMs(): number {
 export function ensureSyncScheduler(): void {
   if (schedulerOn) return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
+  if (isMultiUser()) return;
   const g = globalThis as unknown as Record<symbol, boolean>;
   const key = Symbol.for("voxshelf.syncScheduler");
   if (g[key]) {
@@ -445,6 +447,7 @@ export function ensureSyncScheduler(): void {
   g[key] = true;
   schedulerOn = true;
   const tick = () => {
+    if (isMultiUser()) return;
     const config = getSyncConfig();
     if (config.enabled && config.serverUrl) {
       runSyncNow().catch(() => {

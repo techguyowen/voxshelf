@@ -150,7 +150,13 @@ export interface SyncApplyResult {
 }
 
 /** Settings keys that stay on their own device and never sync. */
-const LOCAL_ONLY_SETTINGS = new Set(["schema_version", "gemini_api_key"]);
+const LOCAL_ONLY_SETTINGS = new Set([
+  "schema_version",
+  "gemini_api_key",
+  "ollama_url",
+  "local_llm_url",
+  "local_tts_url",
+]);
 
 /** Tombstone-eligible tables (wire name -> real table). */
 const TOMBSTONE_TABLES: Record<string, string> = {
@@ -606,7 +612,7 @@ export function collectChanges(
   if (want.has("settings")) {
     const r = collectSimple(
       `SELECT key, value, updated_at FROM settings
-       WHERE updated_at > ? AND key NOT IN ('schema_version', 'gemini_api_key')
+       WHERE updated_at > ? AND key NOT IN ('schema_version', 'gemini_api_key', 'ollama_url', 'local_llm_url', 'local_tts_url')
        ORDER BY updated_at ASC LIMIT ?`,
       cursors.settings,
       (s) => ({
@@ -1419,7 +1425,7 @@ export function countPending(cursors: SyncCursors): number {
         cursors.documents,
       ) +
       q(
-        "SELECT COUNT(*) AS n FROM settings WHERE updated_at > ? AND key NOT IN ('schema_version', 'gemini_api_key')",
+        "SELECT COUNT(*) AS n FROM settings WHERE updated_at > ? AND key NOT IN ('schema_version', 'gemini_api_key', 'ollama_url', 'local_llm_url', 'local_tts_url')",
         cursors.settings,
       ) +
       q("SELECT COUNT(*) AS n FROM pronunciation_dictionary WHERE updated_at > ?", cursors.pronunciations) +

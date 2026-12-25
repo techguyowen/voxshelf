@@ -4,7 +4,8 @@ import {
   getPrerenderStats,
   updateSentenceAudio,
 } from "@/lib/documents";
-import { requireAuth } from "@/lib/auth";
+import { isMultiUser, withUser } from "@/lib/auth";
+import { requireUserScope, runWithUserScope } from "@/lib/userContext";
 import { apiError } from "@/lib/http";
 import { synthesizeAndCache } from "@/lib/tts";
 import { isValidVoice } from "@/lib/voices";
@@ -35,17 +36,12 @@ function sleep(ms: number): Promise<void> {
 /**
  * GET /api/documents/[id]/prerender — offline-readiness stats for a document.
  */
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
   const { id } = await params;
   const stats = getPrerenderStats(id);
   if (!stats) return apiError("Document not found.", 404);
   return NextResponse.json(stats);
-}
+});
 
 /**
  * POST /api/documents/[id]/prerender — synthesize a sentence range in advance.
@@ -53,13 +49,9 @@ export async function GET(
  * a final `complete` summary. Each finished sentence updates the `sentences`
  * table with its `audio_hash` and `audio_duration_ms`.
  */
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ id: string }> },
-) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser<{ params: Promise<{ id: string }> }>(async (req, { params }, _user) => {
   const { id } = await params;
+  const scope = requireUserScope(isMultiUser());
   const doc = getDocumentDetail(id);
   if (!doc) return apiError("Document not found.", 404);
   if (doc.sentences.length === 0) {
@@ -98,6 +90,7 @@ export async function POST(
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      await runWithUserScope(scope, async () => {
       const send = (payload: Record<string, unknown>) => {
         controller.enqueue(
           encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
@@ -182,6 +175,7 @@ export async function POST(
         });
       }
       controller.close();
+      });
     },
   });
 
@@ -194,4 +188,4 @@ export async function POST(
       "X-Accel-Buffering": "no",
     },
   });
-}
+});

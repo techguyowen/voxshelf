@@ -5,16 +5,14 @@ import {
   listDocuments,
   type ListOptions,
 } from "@/lib/documents";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** GET /api/documents?q=&tag=&sort=&archived=1 — library listing + tag list. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const sp = req.nextUrl.searchParams;
     const sort = sp.get("sort");
@@ -39,12 +37,10 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
 
 /** POST /api/documents — create a document from extracted/pasted text. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       title?: string;
@@ -76,4 +72,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

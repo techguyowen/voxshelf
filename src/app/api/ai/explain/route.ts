@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { explainSelection } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
 
@@ -8,9 +8,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 /** POST /api/ai/explain — { selection, context?, key? } */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       selection?: string;
@@ -31,4 +29,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

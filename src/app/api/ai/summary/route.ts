@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { getDocumentText, getDocumentDetail } from "@/lib/documents";
 import { summarizeDocument } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
@@ -9,9 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /** POST /api/ai/summary — { documentId? | (title? + text), length?, key? } */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     const body = (await req.json()) as {
       documentId?: string;
@@ -39,4 +37,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

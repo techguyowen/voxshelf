@@ -1,9 +1,12 @@
 import { existsSync, readdirSync, unlinkSync, writeFileSync } from "fs";
-import { AUDIO_DIR, ensureDirs } from "./paths";
+import path from "path";
+import { isMultiUserActive as isMultiUser } from "./users";
+import { currentPaths, ensureDirs } from "./paths";
 import { audioFilePath } from "./audio";
 import { dbAll, dbGet, dbRun } from "./db";
 import { estimateTtsCostUsd } from "./pricing";
 import type { CacheStats } from "./types";
+import { currentUserScope } from "./userContext";
 
 export interface CachedAudio {
   hash: string;
@@ -62,7 +65,7 @@ export function saveCachedAudio(entry: {
   wav: Buffer;
   durationMs: number;
 }): CachedAudio {
-  ensureDirs();
+  ensureDirs(currentPaths());
   const filePath = audioFilePath(entry.hash);
   writeFileSync(filePath, entry.wav);
   const ts = new Date().toISOString();
@@ -110,9 +113,10 @@ export function cacheStats(): CacheStats {
             COALESCE(SUM(chars * use_count), 0) AS servedChars
      FROM audio_cache`,
   );
+  const audioDir = currentPaths().audioDir;
   let files = 0;
   try {
-    files = readdirSync(AUDIO_DIR).filter((f) => f.endsWith(".wav")).length;
+    files = readdirSync(audioDir).filter((f) => f.endsWith(".wav")).length;
   } catch {
     files = 0;
   }
@@ -122,11 +126,12 @@ export function cacheStats(): CacheStats {
   // a billable API call (savings).
   const estimatedCostUsd = estimateTtsCostUsd(chars);
   const estimatedSavedUsd = estimateTtsCostUsd(Math.max(0, servedChars - chars));
+  const exposeAudioDir = !isMultiUser() || currentUserScope()?.role === "admin";
   return {
     entries: row?.entries ?? 0,
     bytes: row?.bytes ?? 0,
     files,
-    audioDir: AUDIO_DIR,
+    audioDir: exposeAudioDir ? audioDir : "",
     chars,
     servedChars,
     estimatedCostUsd,
@@ -135,6 +140,7 @@ export function cacheStats(): CacheStats {
 }
 
 export function clearCache(): { removed: number; bytes: number } {
+  const audioDir = currentPaths().audioDir;
   const rows = dbAll<{ hash: string; bytes: number }>(
     "SELECT hash, bytes FROM audio_cache",
   );
@@ -151,10 +157,10 @@ export function clearCache(): { removed: number; bytes: number } {
   }
   // Remove orphan wav files with no db row.
   try {
-    for (const f of readdirSync(AUDIO_DIR)) {
+    for (const f of readdirSync(audioDir)) {
       if (f.endsWith(".wav")) {
         try {
-          unlinkSync(`${AUDIO_DIR}/${f}`);
+          unlinkSync(path.join(audioDir, f));
         } catch {
           // ignore
         }

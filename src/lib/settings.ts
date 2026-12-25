@@ -1,5 +1,7 @@
+import { isMultiUserActive as isMultiUser } from "./users";
 import { dbGet, dbRun } from "./db";
 import type { PublicSettings } from "./types";
+import { currentUserScope } from "./userContext";
 import { DEFAULT_VOICE, isValidVoice } from "./voices";
 
 export const DEFAULT_TTS_MODEL = "gemini-3.1-flash-tts-preview";
@@ -26,12 +28,15 @@ export function setSetting(key: string, value: string): void {
   );
 }
 
-/** Resolution order: explicit request key -> stored setting -> environment. */
+/** Resolution order: explicit request key -> stored setting -> environment (if allowed). */
 export function resolveApiKey(explicit?: string | null): string {
   if (explicit && explicit.trim()) return explicit.trim();
   const stored = getSetting("gemini_api_key", "").trim();
   if (stored) return stored;
-  return (process.env.GEMINI_API_KEY || "").trim();
+  if (!isMultiUser() || currentUserScope()?.allowServerGeminiKey === true) {
+    return (process.env.GEMINI_API_KEY || "").trim();
+  }
+  return "";
 }
 
 export function getDefaultVoice(): string {
@@ -78,19 +83,33 @@ export function validateLocalUrl(raw: string, fallback: string): string {
 }
 
 export function getOllamaUrl(): string {
+  if (isMultiUser() && currentUserScope()?.role !== "admin") {
+    return DEFAULT_OLLAMA_URL;
+  }
   return validateLocalUrl(getSetting("ollama_url", ""), DEFAULT_OLLAMA_URL);
 }
 export function getLocalLlmUrl(): string {
+  if (isMultiUser() && currentUserScope()?.role !== "admin") {
+    return DEFAULT_LOCAL_LLM_URL;
+  }
   return validateLocalUrl(getSetting("local_llm_url", ""), DEFAULT_LOCAL_LLM_URL);
 }
 export function getLocalTtsUrl(): string {
+  if (isMultiUser() && currentUserScope()?.role !== "admin") {
+    return DEFAULT_LOCAL_TTS_URL;
+  }
   return validateLocalUrl(getSetting("local_tts_url", ""), DEFAULT_LOCAL_TTS_URL);
 }
 
 export function getPublicSettings(): PublicSettings {
+  const multiUser = isMultiUser();
+  const scope = currentUserScope();
+  const isAdmin = !multiUser || scope?.role === "admin";
+  const canUseServerGeminiKey = !multiUser || Boolean(scope?.allowServerGeminiKey);
+  const envKeyPresent = Boolean((process.env.GEMINI_API_KEY || "").trim());
   return {
     hasApiKey: Boolean(resolveApiKey()),
-    serverKeyConfigured: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+    serverKeyConfigured: envKeyPresent && (canUseServerGeminiKey || isAdmin),
     defaultVoice: getDefaultVoice(),
     defaultSpeed: getDefaultSpeed(),
     ttsModel: getTtsModel(),
@@ -98,5 +117,10 @@ export function getPublicSettings(): PublicSettings {
     ollamaUrl: getOllamaUrl(),
     localLlmUrl: getLocalLlmUrl(),
     localTtsUrl: getLocalTtsUrl(),
+    personalKeyConfigured: Boolean(getSetting("gemini_api_key", "").trim()),
+    canUseServerGeminiKey,
+    canEditLocalServers: isAdmin,
+    isAdmin,
+    multiUser,
   };
 }

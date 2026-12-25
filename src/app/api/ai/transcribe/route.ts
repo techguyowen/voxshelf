@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { transcribeAudio } from "@/lib/gemini";
 import { apiError, toApiError } from "@/lib/http";
 
@@ -10,9 +10,7 @@ export const maxDuration = 180;
 const MAX_BYTES = 15 * 1024 * 1024;
 
 /** POST /api/ai/transcribe — FormData { file } → { text }. */
-export async function POST(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const POST = withUser(async (req: NextRequest) => {
   try {
     let form: FormData;
     try {
@@ -34,4 +32,4 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

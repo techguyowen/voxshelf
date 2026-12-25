@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { searchLibraryFullText } from "@/lib/documents";
 import { toApiError } from "@/lib/http";
 
@@ -7,9 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** GET /api/search?q=...&limit=... — full-text library search. */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const sp = req.nextUrl.searchParams;
     const query = sp.get("q") || "";
@@ -19,4 +17,4 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});

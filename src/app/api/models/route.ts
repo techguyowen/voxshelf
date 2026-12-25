@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
-import { requireAuth } from "@/lib/auth";
+import { withUser } from "@/lib/auth";
 import { toApiError } from "@/lib/http";
 import { discoverLocalAiServers } from "@/lib/localAi";
 import { detectLocalTtsCapabilities } from "@/lib/localTts";
@@ -279,9 +279,7 @@ function mergeWithPresets(
  * live `ai.models.list()` lookup. Always returns curated defaults when no
  * key is available or the live call fails, so the UI stays populated.
  */
-export async function GET(req: NextRequest) {
-  const denied = requireAuth(req);
-  if (denied) return denied;
+export const GET = withUser(async (req: NextRequest) => {
   try {
     const explicitKey = req.nextUrl.searchParams.get("key");
     const apiKey = resolveApiKey(explicitKey);
@@ -332,4 +330,4 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return toApiError(err);
   }
-}
+});
