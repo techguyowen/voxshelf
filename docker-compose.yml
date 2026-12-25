@@ -6,7 +6,10 @@ services:
     ports:
       - "48291:48291"
     volumes:
-      # Persistent storage for SQLite database (voxshelf.db) and audio cache
+      # Persistent storage for SQLite database (voxshelf.db) and audio cache.
+      # In multi-user mode each account also gets an isolated DB + media dir
+      # under ./data/users/<id>/, so prefer a named volume for upgrades:
+      #   - voxshelf-data:/app/data
       - ./data:/app/data
     environment:
       - PORT=48291
@@ -17,3 +20,4 @@ services:
       # - GEMINI_TTS_MODEL=gemini-3.1-flash-tts-preview # or gemini-3.8-flash-tts-preview
       # - GEMINI_TEXT_MODEL=gemini-3.8-flash
       # - API_KEY=optional_server_password # password lock for public servers
+      # - MULTI_USER=1 # enable multi-user accounts (per-user DBs under ./data/users/)

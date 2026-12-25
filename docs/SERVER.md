@@ -27,10 +27,14 @@ desktop apps under **Settings → Library sync**.
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `API_KEY` | to lock the server | Shared key for the unlock screen + API/sync access (empty = open) |
-| `GEMINI_API_KEY` | for TTS/AI | Server key (in-app keys override it per device) |
+| `GEMINI_API_KEY` | for TTS/AI | Server key (in-app keys override it per device; per-user access is gated in multi-user mode) |
 | `GEMINI_TTS_MODEL` / `GEMINI_TEXT_MODEL` | no | Model overrides |
 | `DATA_DIR` | no | DB + cache dir (default `/app/data` in the image) |
 | `PORT` | no | Default `48291` |
+| `MULTI_USER` | to enable accounts | `1` enables multi-user accounts (also via **Settings → Account**) |
+| `ALLOW_SIGNUP` | no | `1` lets new users self-register (also toggleable by admins) |
+| `ALLOW_SHARED_GEMINI_KEY` | no | `1` grants new users access to the server `GEMINI_API_KEY` by default |
+| `TRUSTED_AUTH_HEADER` | for SSO proxy | Reverse-proxy SSO username header (e.g. `Remote-User`); keep `48291` private behind the proxy |
 | `SYNC_SERVER_URL` / `SYNC_ENABLED` / `SYNC_INTERVAL_MS` | no | Optional server→server sync (see [SYNC.md](SYNC.md)) |
 
 Health: `GET /api/health` (also the Docker `HEALTHCHECK`). `docker ps` shows
@@ -101,3 +105,27 @@ voxshelf.example.com {
     reverse_proxy 127.0.0.1:48291
 }
 ```
+
+## Multi-User Mode
+
+Enable via **Settings → Account → Enable Multi-User Accounts**, or set
+`MULTI_USER=1`. The first account created becomes admin (an existing
+single-user `data/voxshelf.db` is inherited by that owner with zero-copy).
+
+Each user gets an isolated SQLite database and media directory under
+`data/users/<id>/`, so documents, folders, highlights, bookmarks,
+pronunciation rules, settings, and the audio cache never leak across users.
+
+Admins manage accounts under **Settings → Users**: create/disable/delete
+users, reset passwords, toggle self-registration (`ALLOW_SIGNUP`), and toggle
+default and per-user access to the server `GEMINI_API_KEY`
+(`ALLOW_SHARED_GEMINI_KEY`). Users create personal sync tokens (`vxs_…`) for
+Desktop/Mobile sync under **Settings → Account**.
+
+Optional reverse-proxy SSO: `TRUSTED_AUTH_HEADER` (plus
+`TRUSTED_AUTH_NAME_HEADER`, `TRUSTED_AUTH_GROUPS_HEADER`,
+`TRUSTED_AUTH_ADMIN_GROUP`, `TRUSTED_AUTH_ADMIN_USERS`, and
+`TRUSTED_AUTH_FALLBACK_LOCAL`) auto-provisions users from a proxy username
+header. Only enable this behind a trusted proxy that strips the header, and
+keep port `48291` private — anyone who can reach it directly can impersonate
+any user.
