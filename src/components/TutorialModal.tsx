@@ -27,6 +27,7 @@ import {
   Waves,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { getUserItem, removeUserItem, setUserItem } from "@/lib/userStorage";
 import { Modal } from "./Modal";
 
 const SEEN_KEY = "voxshelf_tutorial_seen";
@@ -107,7 +108,7 @@ export function TutorialModal({
   const [step, setStep] = useState(0);
   const [dontShow, setDontShow] = useState(() => {
     if (typeof window === "undefined") return false;
-    return window.localStorage.getItem(SEEN_KEY) !== null;
+    return getUserItem(SEEN_KEY) !== null;
   });
 
   const prev = useCallback(() => setStep((s) => Math.max(0, s - 1)), []);
@@ -131,12 +132,8 @@ export function TutorialModal({
 
   function toggleDontShow(checked: boolean) {
     setDontShow(checked);
-    try {
-      if (checked) window.localStorage.setItem(SEEN_KEY, "1");
-      else window.localStorage.removeItem(SEEN_KEY);
-    } catch {
-      // Private browsing: the checkbox simply won't persist.
-    }
+    if (checked) setUserItem(SEEN_KEY, "1");
+    else removeUserItem(SEEN_KEY);
   }
 
   const titles = [

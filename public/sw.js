@@ -1,32 +1,40 @@
-/* VoxShelf PWA service worker — on-device offline audio + asset support.
+/* VoxShelf PWA service worker — per-user offline audio + asset support.
  *
- * - Cache-first for /api/audio/* from `voxshelf-offline-audio-v1`
- *   (populated by the in-app "Download to Device" flow). Served straight
- *   from the browser cache with no server connection required.
+ * - /api/auth/*, /api/account/*, /api/admin/* are strictly network-only.
+ * - /api/audio/* is served network-first with read-only fallback to the active
+ *   user's cache (populated solely by offlineStore.ts's Download to Device).
  * - Stale-while-revalidate for static assets (_next/static, fonts, icons).
  * - Network-first for navigations with a friendly offline fallback page.
  */
 
-const AUDIO_CACHE = "voxshelf-offline-audio-v1";
-const STATIC_CACHE = "voxshelf-v4";
+const DEFAULT_AUDIO_CACHE = "voxshelf-offline-audio-v1";
+const AUDIO_CACHE_PREFIX = "voxshelf-offline-audio-v1-";
+const STATIC_CACHE = "voxshelf-v5";
+
+let activeAudioCache = DEFAULT_AUDIO_CACHE;
+
+function isAllowedAudioCache(name) {
+  return (
+    typeof name === "string" &&
+    (name === DEFAULT_AUDIO_CACHE || name.startsWith(AUDIO_CACHE_PREFIX))
+  );
+}
 
 self.addEventListener("install", () => {
-  // Take over immediately so offline audio works without a reload.
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      // Drop stale static caches from older worker versions.
       const names = await caches.keys();
       await Promise.all(
         names
           .filter(
             (n) =>
-              n !== AUDIO_CACHE &&
+              n !== DEFAULT_AUDIO_CACHE &&
+              !n.startsWith(AUDIO_CACHE_PREFIX) &&
               n !== STATIC_CACHE &&
-              // "vocalflow-" covers caches from the pre-rename releases.
               (n.startsWith("voxshelf-") || n.startsWith("vocalflow-")),
           )
           .map((n) => caches.delete(n)),
@@ -34,6 +42,23 @@ self.addEventListener("activate", (event) => {
       await self.clients.claim();
     })(),
   );
+});
+
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+  if (data.type === "SET_ACTIVE_USER_CACHE") {
+    if (isAllowedAudioCache(data.cacheName)) {
+      activeAudioCache = data.cacheName;
+    }
+    return;
+  }
+  if (data.type === "CLEAR_AUDIO_CACHE") {
+    const target = isAllowedAudioCache(data.cacheName)
+      ? data.cacheName
+      : activeAudioCache;
+    event.waitUntil(caches.delete(target).catch(() => {}));
+  }
 });
 
 function offlinePage() {
@@ -88,26 +113,32 @@ self.addEventListener("fetch", (event) => {
   }
   if (url.origin !== self.location.origin) return;
 
-  // 1. Offline audio: strict cache-first from the device audio cache.
+  // Auth, account, and admin endpoints are strictly network-only.
+  if (
+    url.pathname.startsWith("/api/auth/") ||
+    url.pathname.startsWith("/api/account/") ||
+    url.pathname === "/api/account" ||
+    url.pathname.startsWith("/api/admin/")
+  ) {
+    event.respondWith(fetch(req, { cache: "no-store" }));
+    return;
+  }
+
+  // Offline audio: network-first, falling back read-only to the active user's cache.
+  // Explicit downloads in offlineStore.ts are the sole writers to per-user caches.
   if (url.pathname.startsWith("/api/audio/")) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(AUDIO_CACHE);
-        const hit = await cache.match(req.url);
-        if (hit) return hit;
         try {
-          const res = await fetch(req);
-          // Opportunistically cache network audio so playback warms the
-          // device cache even outside the download flow.
-          if (res && res.ok) {
-            try {
-              await cache.put(req.url, res.clone());
-            } catch {
-              // Quota / opaque failures must not break playback.
-            }
-          }
-          return res;
+          return await fetch(req);
         } catch {
+          try {
+            const cache = await caches.open(activeAudioCache);
+            const hit = await cache.match(req.url);
+            if (hit) return hit;
+          } catch {
+            // ignore
+          }
           return new Response("Audio unavailable offline.", { status: 504 });
         }
       })(),
@@ -115,7 +146,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 1b. Network-only API metadata/config routes (never serve stale cache).
+  // Network-only API metadata/config routes.
   const NETWORK_ONLY_API_PATHS = new Set([
     "/api/models",
     "/api/voices",
@@ -143,7 +174,7 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/api/")) return;
 
-  // 2. Navigations: network-first, offline fallback page when unreachable.
+  // Navigations: network-first, offline fallback page when unreachable.
   if (req.mode === "navigate") {
     event.respondWith(
       (async () => {
@@ -157,7 +188,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 3. Static assets: stale-while-revalidate.
+  // Static assets: stale-while-revalidate.
   if (isStaticAsset(url.pathname)) {
     event.respondWith(
       (async () => {

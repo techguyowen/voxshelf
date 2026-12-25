@@ -213,6 +213,8 @@ export function clearNowPlaying(): void {
   if (audio) {
     try {
       audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
     } catch {
       // ignore
     }
@@ -221,6 +223,14 @@ export function clearNowPlaying(): void {
   try {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
     }
   } catch {
     // ignore

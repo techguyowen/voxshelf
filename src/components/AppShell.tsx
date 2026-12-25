@@ -13,20 +13,29 @@ import {
 import { FloatingMiniPlayer } from "./FloatingMiniPlayer";
 import { Header } from "./Header";
 import { ToastProvider } from "./Toast";
-import { UnlockScreen } from "./UnlockScreen";
+import { AuthScreen } from "./AuthScreen";
 import { api } from "@/lib/client";
+import {
+  performClientSignOut,
+  readStoredSession,
+  reconcileClientSession,
+  stopAllClientAudio,
+  subscribeAuthBroadcast,
+} from "@/lib/clientSession";
+import type { AuthStatus } from "@/lib/types";
+import { getUserItem } from "@/lib/userStorage";
 import { BatchAudiobookModal } from "./BatchAudiobookModal";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { ImportModal, isImportTab, type ImportTab } from "./ImportModal";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { QueueDrawer } from "./QueueDrawer";
-import { SettingsModal } from "./SettingsModal";
+import { SettingsModal, type SettingsTab } from "./SettingsModal";
 import { StatsModal } from "./StatsModal";
 import { TutorialModal } from "./TutorialModal";
 
 interface UIContextValue {
   openImport: (tab?: ImportTab, initialFile?: File | null) => void;
-  openSettings: () => void;
+  openSettings: (tab?: SettingsTab) => void;
   /** Bumped whenever settings are saved, so indicators refresh. */
   settingsRev: number;
   bumpSettings: () => void;
@@ -38,6 +47,9 @@ interface UIContextValue {
   openCommandPalette: () => void;
   openBatchAudiobook: () => void;
   openQueue: () => void;
+  auth: AuthStatus;
+  refreshAuth: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
 const UIContext = createContext<UIContextValue>({
@@ -53,6 +65,9 @@ const UIContext = createContext<UIContextValue>({
   openCommandPalette: () => {},
   openBatchAudiobook: () => {},
   openQueue: () => {},
+  auth: { mode: "open", locked: false, authed: true, user: null, canEnableMultiUser: true },
+  refreshAuth: async () => {},
+  signOut: async () => {},
 });
 
 export function useUI() {
@@ -71,6 +86,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [importTab, setImportTab] = useState<ImportTab | undefined>(undefined);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("speech");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
@@ -78,29 +94,113 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [settingsRev, setSettingsRev] = useState(0);
-  const [auth, setAuth] = useState<{ locked: boolean; authed: boolean } | null>(null);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [offlineBlocked, setOfflineBlocked] = useState(false);
+  const [offlineBanner, setOfflineBanner] = useState<string | null>(null);
   const shortcutHandledRef = useRef(false);
   const tutorialCheckedRef = useRef(false);
 
-  async function refreshAuth() {
+  const refreshAuth = useCallback(async () => {
     try {
-      setAuth(await api.authStatus());
+      const status = await api.authStatus();
+      await reconcileClientSession(status);
+      setOfflineBlocked(false);
+      setOfflineBanner(null);
+      setAuth(status);
     } catch {
-      // Status endpoint unreachable: render the app and let API calls surface it.
-      setAuth({ locked: false, authed: true });
+      const stored = readStoredSession();
+      if (!stored || stored.mode === "open") {
+        setOfflineBlocked(false);
+        setOfflineBanner(null);
+        setAuth({ mode: "open", locked: false, authed: true, user: null, canEnableMultiUser: true });
+      } else if (stored.mode === "multi-user" && stored.userId) {
+        const synthetic: AuthStatus = {
+          mode: "multi-user",
+          state: "authenticated",
+          locked: true,
+          authed: true,
+          user: {
+            id: stored.userId,
+            username: stored.username ?? "offline",
+            displayName: stored.username ?? "Offline",
+            role: "user",
+            authSource: "local",
+            disabled: false,
+            allowServerGeminiKey: false,
+            createdAt: "",
+            lastLoginAt: null,
+          },
+          via: "session",
+          registrationOpen: false,
+        };
+        try {
+          await reconcileClientSession(synthetic);
+        } catch {
+          // Offline storage alignment is best-effort.
+        }
+        setOfflineBlocked(false);
+        setOfflineBanner(`Offline — viewing @${stored.username ?? "your"}'s downloaded books`);
+        setAuth(synthetic);
+      } else {
+        setOfflineBlocked(true);
+        setOfflineBanner(null);
+        if (stored.mode === "api-key") {
+          setAuth({ mode: "api-key", locked: true, authed: false, user: null, canEnableMultiUser: false });
+        } else {
+          setAuth({
+            mode: "multi-user",
+            state: "unauthenticated",
+            locked: true,
+            authed: false,
+            user: null,
+            registrationOpen: false,
+            proxyOnly: false,
+          });
+        }
+      }
     }
-  }
+  }, []);
 
   useEffect(() => {
     void refreshAuth();
-  }, []);
+  }, [refreshAuth]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      stopAllClientAudio();
+      void refreshAuth();
+    };
+    window.addEventListener("voxshelf:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("voxshelf:unauthorized", onUnauthorized);
+  }, [refreshAuth]);
+
+  useEffect(
+    () =>
+      subscribeAuthBroadcast(() => {
+        stopAllClientAudio();
+        window.location.replace("/");
+      }),
+    [],
+  );
+
+  const signOut = useCallback(async () => {
+    const multiUser = auth?.mode === "multi-user";
+    const currentUserId =
+      auth && auth.mode === "multi-user" && auth.state === "authenticated"
+        ? auth.user.id
+        : "default";
+    await performClientSignOut(currentUserId, multiUser);
+  }, [auth]);
 
   const openImport = useCallback((tab?: ImportTab, initialFile?: File | null) => {
     setImportTab(tab);
     setImportFile(initialFile ?? null);
     setImportOpen(true);
   }, []);
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const openSettings = useCallback((tab?: SettingsTab) => {
+    if (tab) setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const openStats = useCallback(() => setStatsOpen(true), []);
@@ -155,6 +255,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }, [openImport, openBatchAudiobook, openSettings]);
 
+  const authUserId = !auth
+    ? null
+    : auth.mode === "multi-user" && auth.state === "authenticated"
+      ? auth.user.id
+      : auth.authed
+        ? "default"
+        : null;
+
+  useEffect(() => {
+    tutorialCheckedRef.current = false;
+  }, [authUserId]);
+
   // Open the onboarding tour automatically on first run once authenticated,
   // unless an explicit URL shortcut already opened another modal.
   useEffect(() => {
@@ -162,13 +274,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     tutorialCheckedRef.current = true;
     if (shortcutHandledRef.current) return;
     try {
-      if (window.localStorage.getItem("voxshelf_tutorial_seen") === null) {
+      if (getUserItem("voxshelf_tutorial_seen") === null) {
         setTutorialOpen(true);
       }
     } catch {
       // Private browsing / restricted storage: skip auto-open.
     }
-  }, [auth?.authed]);
+  }, [auth?.authed, authUserId]);
 
   // Global "?" (Shift+/) toggles the shortcuts cheat sheet.
   useEffect(() => {
@@ -228,6 +340,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       openCommandPalette,
       openBatchAudiobook,
       openQueue,
+      auth: auth ?? { mode: "open", locked: false, authed: true, user: null, canEnableMultiUser: true } as AuthStatus,
+      refreshAuth,
+      signOut,
     }),
     [
       openImport,
@@ -242,6 +357,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       openCommandPalette,
       openBatchAudiobook,
       openQueue,
+      auth,
+      refreshAuth,
+      signOut,
     ],
   );
 
@@ -253,10 +371,32 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
-  if (auth.locked && !auth.authed) {
+  if (offlineBlocked) {
     return (
       <ToastProvider>
-        <UnlockScreen onUnlock={() => void refreshAuth()} />
+        <div className="flex min-h-[80vh] items-center justify-center px-4">
+          <div className="w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-6 text-center dark:border-zinc-800 dark:bg-zinc-900">
+            <h1 className="text-lg font-bold tracking-tight">Offline</h1>
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+              Offline — reconnect to sign in
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshAuth()}
+              className="mt-4 w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      </ToastProvider>
+    );
+  }
+
+  if (!auth.authed) {
+    return (
+      <ToastProvider>
+        <AuthScreen status={auth} onAuthenticated={() => void refreshAuth()} />
       </ToastProvider>
     );
   }
@@ -264,6 +404,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ToastProvider>
     <UIContext.Provider value={value}>
+      {offlineBanner && (
+        <div
+          role="status"
+          className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-center text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          {offlineBanner}
+        </div>
+      )}
       <Header
         onImport={openImport}
         onSettings={openSettings}
@@ -286,6 +434,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
       {settingsOpen && (
         <SettingsModal
+          initialTab={settingsTab}
           onClose={() => setSettingsOpen(false)}
           onSaved={bumpSettings}
         />

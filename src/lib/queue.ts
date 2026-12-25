@@ -1,6 +1,7 @@
 "use client";
 
 import type { PlaybackQueueState, QueueItem } from "./types";
+import { getUserItem, removeUserItem, setUserItem } from "./userStorage";
 
 const QUEUE_KEY = "vs-playback-queue";
 
@@ -10,7 +11,7 @@ function defaultState(): PlaybackQueueState {
 
 function load(): PlaybackQueueState {
   try {
-    const raw = localStorage.getItem(QUEUE_KEY);
+    const raw = getUserItem(QUEUE_KEY);
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw) as Partial<PlaybackQueueState>;
     return {
@@ -36,11 +37,7 @@ function current(): PlaybackQueueState {
 }
 
 function persist(): void {
-  try {
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore
-  }
+  setUserItem(QUEUE_KEY, JSON.stringify(state));
 }
 
 function emit(): void {
@@ -134,4 +131,17 @@ export function popNextQueueItem(): QueueItem | null {
   const [first, ...rest] = s.items;
   update({ ...s, items: rest });
   return first;
+}
+
+/** Reload the in-memory queue from the active user's storage namespace. */
+export function switchQueueUser(): void {
+  state = typeof window === "undefined" ? defaultState() : load();
+  emit();
+}
+
+/** Delete the active user's persisted queue and reset in-memory state. */
+export function purgeCurrentUserQueue(): void {
+  removeUserItem(QUEUE_KEY);
+  state = defaultState();
+  emit();
 }

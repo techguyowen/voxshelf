@@ -5,32 +5,41 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Eye,
   EyeOff,
   FolderOpen,
   Github,
   KeyRound,
   Loader2,
+  LogOut,
+  Plus,
   RefreshCw,
   Search,
   Server,
   Sparkles,
   Trash2,
   TriangleAlert,
+  UserPlus,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError, api, formatBytes } from "@/lib/client";
 import { formatChars, formatUsd } from "@/lib/pricing";
 import type {
+  AdminUserSummary,
+  ApiTokenSummary,
+  AuthStatus,
   CacheStats,
   ModelInfo,
   ModelsResponse,
   PublicSettings,
   SyncStatusDto,
+  UserRole,
   VoiceInfo,
 } from "@/lib/types";
 import { APP_VERSION } from "@/lib/version";
 import { GEMINI_VOICES } from "@/lib/voices";
+import { useUI } from "./AppShell";
 import { Modal } from "./Modal";
 import { PronunciationModal } from "./PronunciationModal";
 import { ServerBrowserModal } from "./ServerBrowserModal";
@@ -40,13 +49,15 @@ import { VoicePreviewButton } from "./VoicePreviewButton";
 const inputCls =
   "w-full rounded-lg border border-zinc-300 px-3 py-2 text-base sm:text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900";
 
-type SettingsTab = "speech" | "servers" | "sync" | "data" | "about";
+export type SettingsTab = "speech" | "servers" | "sync" | "data" | "account" | "users" | "about";
 
 const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
   { id: "speech", label: "Speech & Models" },
   { id: "servers", label: "API & Local Servers" },
   { id: "sync", label: "Library Sync" },
   { id: "data", label: "Cache & Data" },
+  { id: "account", label: "Account" },
+  { id: "users", label: "Users" },
   { id: "about", label: "Pricing & About" },
 ];
 
@@ -457,7 +468,7 @@ function SyncSection() {
             setSyncKey(e.target.value);
             setKeyTouched(true);
           }}
-          placeholder="Server API key (only if that server is locked)"
+          placeholder="Personal sync token (vxs_…) or server API key"
           className={inputCls}
           autoComplete="off"
           spellCheck={false}
@@ -549,7 +560,7 @@ function SyncSection() {
                   ? `${last.pushed} sent · ${last.pulled} received${last.conflicts > 0 ? ` · ${last.conflicts} conflict${last.conflicts === 1 ? "" : "s"} (newest won)` : ""}`
                   : `Last sync failed: ${last.error || "unknown error"}${
                       /401|Unauthorized/i.test(last.error || "")
-                        ? " — that server is locked; enter its API key above."
+                        ? " — authentication failed; enter a personal sync token (vxs_…) or the server API key above."
                         : ""
                     }`}
                 {status.pendingLocal > 0 && ` · ${status.pendingLocal} local change${status.pendingLocal === 1 ? "" : "s"} waiting`}
@@ -582,15 +593,1134 @@ function SyncSection() {
   );
 }
 
+function formatDateTime(iso: string | null): string {
+  if (!iso) return "never";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "never" : d.toLocaleString();
+}
+
+function randomPassword(length = 16): string {
+  const chars =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*";
+  const buf = new Uint32Array(length);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join("");
+}
+
+function RoleBadge({ role }: { role: UserRole }) {
+  return role === "admin" ? (
+    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">
+      Admin
+    </span>
+  ) : (
+    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+      User
+    </span>
+  );
+}
+
+function EnableMultiUserCard({ onEnabled }: { onEnabled: () => Promise<void> }) {
+  const [show, setShow] = useState(false);
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
+
+  async function submit() {
+    const name = username.trim();
+    if (!name) {
+      setError("Choose a username.");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirm) {
+      setError("Passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.authSetup({
+        username: name,
+        displayName: displayName.trim() || undefined,
+        password,
+      });
+      toast.success("Multi-user accounts enabled.");
+      setShow(false);
+      await onEnabled();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Setup failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
+      <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+        Enable Multi-User Accounts
+      </h4>
+      <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+        Give every person an isolated library with roles (admins manage users
+        and server settings, users manage their own books) plus personal sync
+        tokens for Desktop/Mobile apps. Existing library data will belong to
+        the first admin account.
+      </p>
+      {!show ? (
+        <button
+          type="button"
+          onClick={() => setShow(true)}
+          className="mt-3 flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+        >
+          <UserPlus size={15} />
+          Set up first admin…
+        </button>
+      ) : (
+        <form
+          className="mt-3 space-y-2.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Username
+              </span>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="admin"
+                autoComplete="username"
+                spellCheck={false}
+                className={inputCls}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Display name (optional)
+              </span>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Alex"
+                autoComplete="nickname"
+                spellCheck={false}
+                className={inputCls}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Password (min 8)
+              </span>
+              <div className="relative">
+                <input
+                  type={showPw ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  className={`${inputCls} pr-11`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPw((v) => !v)}
+                  aria-label={showPw ? "Hide password" : "Show password"}
+                  className="absolute right-1 top-1/2 flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                Confirm password
+              </span>
+              <input
+                type="password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="••••••••"
+                autoComplete="new-password"
+                spellCheck={false}
+                className={inputCls}
+              />
+            </label>
+          </div>
+          {error && (
+            <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+            >
+              {busy && <Loader2 size={15} className="animate-spin" />}
+              Create admin account
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShow(false);
+                setError(null);
+              }}
+              className="min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+type AuthedMultiUser = Extract<
+  AuthStatus,
+  { mode: "multi-user"; state: "authenticated" }
+>;
+
+function AccountSection({
+  auth,
+  refreshAuth,
+  isAdmin,
+}: {
+  auth: AuthedMultiUser;
+  refreshAuth: () => Promise<void>;
+  isAdmin: boolean;
+}) {
+  const toast = useToast();
+  const [displayName, setDisplayName] = useState(auth.user.displayName);
+  const [savingName, setSavingName] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [sessionsCount, setSessionsCount] = useState<number | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(true);
+  const [newLabel, setNewLabel] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [revealed, setRevealed] = useState<{ label: string; secret: string } | null>(null);
+  const [revokingToken, setRevokingToken] = useState<string | null>(null);
+  const isLocal = auth.user.authSource === "local";
+
+  useEffect(() => {
+    setDisplayName(auth.user.displayName);
+  }, [auth.user.displayName]);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .getAccount()
+      .then((r) => {
+        if (live) setSessionsCount(r.sessionsCount);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  async function loadTokens() {
+    try {
+      const r = await api.listApiTokens();
+      setTokens(r.tokens);
+    } catch {
+      // Token list is best-effort; creation errors still surface.
+    } finally {
+      setTokensLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadTokens();
+  }, []);
+
+  async function copyText(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(message);
+    } catch {
+      toast.error("Copy failed — select the text manually.");
+    }
+  }
+
+  async function saveName() {
+    const name = displayName.trim();
+    if (!name) {
+      toast.error("Display name cannot be empty.");
+      return;
+    }
+    setSavingName(true);
+    try {
+      await api.updateAccount({ displayName: name });
+      toast.success("Display name saved.");
+      await refreshAuth();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to save.");
+    } finally {
+      setSavingName(false);
+    }
+  }
+
+  async function changePw() {
+    if (!currentPassword) {
+      setPwError("Enter your current password.");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPwError("New password must be at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError("New passwords do not match.");
+      return;
+    }
+    setPwBusy(true);
+    setPwError(null);
+    try {
+      const r = await api.changePassword({ currentPassword, newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setSessionsCount((n) => (n === null ? n : Math.max(1, n - r.revokedOtherSessions)));
+      toast.success("Password changed.");
+    } catch (e) {
+      setPwError(e instanceof Error ? e.message : "Password change failed.");
+    } finally {
+      setPwBusy(false);
+    }
+  }
+
+  async function revokeOthers() {
+    setRevoking(true);
+    try {
+      const r = await api.revokeOtherSessions();
+      setSessionsCount(1);
+      toast.success(
+        r.revoked > 0
+          ? `Signed out ${r.revoked} other device${r.revoked === 1 ? "" : "s"}.`
+          : "No other devices signed in.",
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to sign out others.");
+    } finally {
+      setRevoking(false);
+    }
+  }
+
+  async function createToken() {
+    const label = newLabel.trim();
+    if (!label) {
+      toast.error("Give the token a label first.");
+      return;
+    }
+    setCreating(true);
+    try {
+      const r = await api.createApiToken({ label });
+      setRevealed({ label: r.token.label, secret: r.secret });
+      setNewLabel("");
+      setTokens((list) => [r.token, ...list]);
+      toast.success("Token generated — copy it now.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to create token.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function revokeToken(id: string) {
+    setRevokingToken(id);
+    try {
+      await api.revokeApiToken(id);
+      setTokens((list) => list.filter((t) => t.id !== id));
+      toast.success("Token revoked.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to revoke token.");
+    } finally {
+      setRevokingToken(null);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <Section title="Profile">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-mono text-zinc-700 dark:text-zinc-200">
+            @{auth.user.username}
+          </span>
+          <RoleBadge role={auth.user.role} />
+          {auth.user.authSource === "proxy" && (
+            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
+              SSO
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-[200px] flex-1">
+            <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              Display name
+            </span>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              spellCheck={false}
+              autoComplete="nickname"
+              className={`${inputCls} min-h-[44px]`}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => void saveName()}
+            disabled={savingName || displayName.trim() === auth.user.displayName}
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            {savingName && <Loader2 size={15} className="animate-spin" />}
+            Save
+          </button>
+        </div>
+      </Section>
+
+      <Section title="Password & Sessions">
+        {isLocal ? (
+          <>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Current password
+                </span>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  spellCheck={false}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  New password
+                </span>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Confirm new
+                </span>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  className={inputCls}
+                />
+              </label>
+            </div>
+            {pwError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{pwError}</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void changePw()}
+                disabled={pwBusy}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+              >
+                {pwBusy && <Loader2 size={14} className="animate-spin" />}
+                Change password
+              </button>
+              <button
+                type="button"
+                onClick={() => void revokeOthers()}
+                disabled={revoking}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+              >
+                {revoking && <Loader2 size={14} className="animate-spin" />}
+                Sign out other devices
+                {sessionsCount !== null && sessionsCount > 1 && (
+                  <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                    {sessionsCount - 1}
+                  </span>
+                )}
+              </button>
+            </div>
+            {sessionsCount !== null && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {sessionsCount} active session{sessionsCount === 1 ? "" : "s"}.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            Signed in via SSO — your password and sessions are managed by your
+            identity provider.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Personal Sync Tokens">
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          {isAdmin
+            ? "Desktop and mobile apps authenticate with a personal token instead of your password."
+            : "Desktop and mobile apps sync with a personal token: generate one here, then paste it as the API key in that app's Library Sync settings."}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={newLabel}
+            onChange={(e) => setNewLabel(e.target.value)}
+            placeholder="Token label, e.g. My phone"
+            aria-label="New token label"
+            spellCheck={false}
+            autoComplete="off"
+            className={`${inputCls} min-h-[44px] min-w-[200px] flex-1`}
+          />
+          <button
+            type="button"
+            onClick={() => void createToken()}
+            disabled={creating}
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            {creating && <Loader2 size={15} className="animate-spin" />}
+            <Plus size={15} />
+            Generate token
+          </button>
+        </div>
+        {revealed && (
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 dark:border-emerald-800 dark:bg-emerald-950/40">
+            <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+              New token for “{revealed.label}” — copy it now, it won&apos;t be
+              shown again.
+            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <code className="min-w-0 flex-1 break-all rounded bg-white px-2 py-1.5 font-mono text-xs text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                {revealed.secret}
+              </code>
+              <button
+                type="button"
+                onClick={() => void copyText(revealed.secret, "Token copied.")}
+                className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-emerald-300 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:text-emerald-200 dark:hover:bg-emerald-950"
+              >
+                <Copy size={13} />
+                Copy
+              </button>
+            </div>
+          </div>
+        )}
+        {tokensLoading ? (
+          <p className="flex items-center gap-1.5 text-xs text-zinc-500">
+            <Loader2 size={13} className="animate-spin" /> Loading tokens…
+          </p>
+        ) : tokens.length === 0 ? (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            No tokens yet.
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {tokens.map((t) => (
+              <li
+                key={t.id}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800"
+              >
+                <span className="font-medium text-zinc-800 dark:text-zinc-100">
+                  {t.label}
+                </span>
+                <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                  {t.tokenPrefix}…
+                </code>
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  created {formatDateTime(t.createdAt)} · last used{" "}
+                  {formatDateTime(t.lastUsedAt)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void revokeToken(t.id)}
+                  disabled={revokingToken === t.id}
+                  className="ml-auto flex min-h-[36px] items-center gap-1 rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-zinc-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  {revokingToken === t.id && (
+                    <Loader2 size={12} className="animate-spin" />
+                  )}
+                  Revoke
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+    </div>
+  );
+}
+
+function UserCard({
+  u,
+  isSelf,
+  onChanged,
+}: {
+  u: AdminUserSummary;
+  isSelf: boolean;
+  onChanged: () => void;
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [showReset, setShowReset] = useState(false);
+  const [resetPw, setResetPw] = useState("");
+  const [showDelete, setShowDelete] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const initial = ((u.displayName || u.username || "?")[0] ?? "?").toUpperCase();
+
+  async function mutate(label: string, fn: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await fn();
+      toast.success(label);
+      onChanged();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Update failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyText(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(message);
+    } catch {
+      toast.error("Copy failed — select the text manually.");
+    }
+  }
+
+  async function resetPassword() {
+    if (resetPw.length < 8) {
+      toast.error("New password must be at least 8 characters.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.adminResetUserPassword(u.id, resetPw);
+      toast.success(`Password reset for @${u.username}.`);
+      setShowReset(false);
+      setResetPw("");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Reset failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteUser() {
+    if (deleteConfirm.trim() !== u.username) {
+      toast.error(`Type "${u.username}" to confirm.`);
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.adminDeleteUser(u.id);
+      toast.success(`Deleted @${u.username}.`);
+      onChanged();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Delete failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-sm font-bold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">
+          {initial}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            {u.displayName || u.username}
+          </p>
+          <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+            @{u.username} · {u.docCount} doc{u.docCount === 1 ? "" : "s"} ·
+            last login {formatDateTime(u.lastLoginAt)}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+          {u.role === "admin" && <RoleBadge role="admin" />}
+          {u.disabled && (
+            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-950/60 dark:text-red-300">
+              Disabled
+            </span>
+          )}
+          {u.authSource === "proxy" && (
+            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
+              SSO
+            </span>
+          )}
+          {isSelf && (
+            <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              You
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-zinc-100 pt-2.5 text-xs dark:border-zinc-800/60">
+        <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+          <input
+            type="checkbox"
+            checked={u.allowServerGeminiKey}
+            disabled={busy}
+            onChange={() =>
+              void mutate(
+                "Server Gemini key preference saved.",
+                () =>
+                  api.adminUpdateUser(u.id, {
+                    allowServerGeminiKey: !u.allowServerGeminiKey,
+                  }),
+              )
+            }
+            className="h-4 w-4 accent-emerald-600"
+          />
+          Server Gemini key
+        </label>
+        <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+          Role
+          <select
+            value={u.role}
+            disabled={busy || isSelf}
+            onChange={(e) =>
+              void mutate("Role updated.", () =>
+                api.adminUpdateUser(u.id, { role: e.target.value as UserRole }),
+              )
+            }
+            className="rounded-md border border-zinc-300 bg-transparent px-1.5 py-1 text-xs disabled:opacity-50 dark:border-zinc-700"
+          >
+            <option value="user">user</option>
+            <option value="admin">admin</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={busy || isSelf}
+          onClick={() =>
+            void mutate(u.disabled ? "User enabled." : "User disabled.", () =>
+              api.adminUpdateUser(u.id, { disabled: !u.disabled }),
+            )
+          }
+          className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+        >
+          {u.disabled ? "Enable" : "Disable"}
+        </button>
+        {u.authSource === "local" && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setShowReset((v) => !v);
+              setResetPw("");
+            }}
+            className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            Reset password
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy || isSelf}
+          onClick={() => {
+            setShowDelete((v) => !v);
+            setDeleteConfirm("");
+          }}
+          className="rounded-md border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+        >
+          Delete
+        </button>
+      </div>
+
+      {showReset && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 p-2 dark:bg-zinc-800/50">
+          <input
+            type="text"
+            value={resetPw}
+            onChange={(e) => setResetPw(e.target.value)}
+            placeholder="New password (min 8)"
+            spellCheck={false}
+            autoComplete="off"
+            className={`${inputCls} min-w-[160px] flex-1`}
+          />
+          <button
+            type="button"
+            onClick={() => setResetPw(randomPassword())}
+            className="min-h-[36px] rounded-md border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            Generate
+          </button>
+          <button
+            type="button"
+            disabled={!resetPw}
+            onClick={() => void copyText(resetPw, "Password copied.")}
+            aria-label="Copy new password"
+            className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md border border-zinc-300 px-2 py-1 text-xs hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            <Copy size={13} />
+          </button>
+          <button
+            type="button"
+            disabled={busy || !resetPw}
+            onClick={() => void resetPassword()}
+            className="flex min-h-[36px] items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            {busy && <Loader2 size={12} className="animate-spin" />}
+            Save
+          </button>
+        </div>
+      )}
+
+      {showDelete && (
+        <div className="mt-2 rounded-lg bg-red-50 p-2 dark:bg-red-950/30">
+          <p className="text-xs text-red-700 dark:text-red-300">
+            Type <strong className="font-mono">{u.username}</strong> to confirm
+            deletion and all of their documents.
+          </p>
+          <div className="mt-1.5 flex gap-2">
+            <input
+              type="text"
+              value={deleteConfirm}
+              onChange={(e) => setDeleteConfirm(e.target.value)}
+              placeholder={u.username}
+              spellCheck={false}
+              autoComplete="off"
+              className={inputCls}
+            />
+            <button
+              type="button"
+              disabled={busy || deleteConfirm.trim() !== u.username}
+              onClick={() => void deleteUser()}
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {busy && <Loader2 size={12} className="animate-spin" />}
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function UsersSection({ auth }: { auth: AuthedMultiUser }) {
+  const toast = useToast();
+  const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [allowDefault, setAllowDefault] = useState(false);
+  const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [showNew, setShowNew] = useState(false);
+  const [nuName, setNuName] = useState("");
+  const [nuDisplay, setNuDisplay] = useState("");
+  const [nuRole, setNuRole] = useState<UserRole>("user");
+  const [nuPassword, setNuPassword] = useState("");
+  const [nuAllowKey, setNuAllowKey] = useState(false);
+  const [nuBusy, setNuBusy] = useState(false);
+  const [allowInit, setAllowInit] = useState(false);
+
+  async function load() {
+    try {
+      const r = await api.adminListUsers();
+      setUsers(r.users);
+      setRegistrationOpen(r.registrationOpen);
+      setAllowDefault(r.allowServerGeminiKeyDefault);
+      setServerKeyConfigured(r.serverKeyConfigured);
+      if (!allowInit) {
+        setNuAllowKey(r.allowServerGeminiKeyDefault);
+        setAllowInit(true);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to load users.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function savePolicy(patch: {
+    registrationOpen?: boolean;
+    allowServerGeminiKeyDefault?: boolean;
+  }) {
+    try {
+      const r = await api.adminUpdateAuthSettings(patch);
+      setRegistrationOpen(r.registrationOpen);
+      setAllowDefault(r.allowServerGeminiKeyDefault);
+      toast.success("Server policy saved.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to save policy.");
+    }
+  }
+
+  async function copyText(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(message);
+    } catch {
+      toast.error("Copy failed — select the text manually.");
+    }
+  }
+
+  async function createUser() {
+    const name = nuName.trim();
+    if (!name) {
+      toast.error("Choose a username.");
+      return;
+    }
+    if (nuPassword.length < 8) {
+      toast.error("Password must be at least 8 characters.");
+      return;
+    }
+    setNuBusy(true);
+    try {
+      await api.adminCreateUser({
+        username: name,
+        displayName: nuDisplay.trim() || undefined,
+        password: nuPassword,
+        role: nuRole,
+        allowServerGeminiKey: nuAllowKey,
+      });
+      toast.success(`Created @${name}.`);
+      setShowNew(false);
+      setNuName("");
+      setNuDisplay("");
+      setNuRole("user");
+      setNuPassword("");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to create user.");
+    } finally {
+      setNuBusy(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-10 text-sm text-zinc-500">
+        <Loader2 className="animate-spin" size={18} /> Loading users…
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <Section title="Server policy">
+        <label className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/50">
+          <input
+            type="checkbox"
+            checked={registrationOpen}
+            onChange={(e) => void savePolicy({ registrationOpen: e.target.checked })}
+            className="h-4 w-4 accent-emerald-600"
+          />
+          <span className="font-medium">Allow self-registration</span>
+        </label>
+        <div className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={allowDefault}
+              onChange={(e) =>
+                void savePolicy({ allowServerGeminiKeyDefault: e.target.checked })
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+            <span className="font-medium">
+              Allow new users to use server Gemini API key by default
+            </span>
+          </label>
+          <p className="mt-1 flex items-center gap-1.5 pl-6 text-xs text-zinc-500 dark:text-zinc-400">
+            Server key (GEMINI_API_KEY)
+            <span
+              className={`rounded-full px-1.5 py-px text-[10px] font-bold ${
+                serverKeyConfigured
+                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300"
+                  : "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400"
+              }`}
+            >
+              {serverKeyConfigured ? "set" : "not set"}
+            </span>
+          </p>
+        </div>
+      </Section>
+
+      <Section title="Users">
+        {!showNew ? (
+          <button
+            type="button"
+            onClick={() => setShowNew(true)}
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            <UserPlus size={15} />
+            New user
+          </button>
+        ) : (
+          <div className="space-y-2.5 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Username
+                </span>
+                <input
+                  type="text"
+                  value={nuName}
+                  onChange={(e) => setNuName(e.target.value)}
+                  placeholder="sam"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Display name (optional)
+                </span>
+                <input
+                  type="text"
+                  value={nuDisplay}
+                  onChange={(e) => setNuDisplay(e.target.value)}
+                  placeholder="Sam"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Role
+                </span>
+                <select
+                  value={nuRole}
+                  onChange={(e) => setNuRole(e.target.value as UserRole)}
+                  className={`${inputCls} min-h-[44px]`}
+                >
+                  <option value="user">user</option>
+                  <option value="admin">admin</option>
+                </select>
+              </label>
+              <div>
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Password
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={nuPassword}
+                    onChange={(e) => setNuPassword(e.target.value)}
+                    placeholder="min 8 characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={`${inputCls} min-w-0 flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNuPassword(randomPassword())}
+                    className="shrink-0 rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    Generate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!nuPassword}
+                    onClick={() => void copyText(nuPassword, "Password copied.")}
+                    aria-label="Copy password"
+                    className="flex shrink-0 items-center justify-center rounded-lg border border-zinc-300 px-2.5 py-1 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                  >
+                    <Copy size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                checked={nuAllowKey}
+                onChange={(e) => setNuAllowKey(e.target.checked)}
+                className="h-4 w-4 accent-emerald-600"
+              />
+              Allow server Gemini key
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void createUser()}
+                disabled={nuBusy}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+              >
+                {nuBusy && <Loader2 size={15} className="animate-spin" />}
+                Create user
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNew(false)}
+                className="min-h-[44px] rounded-lg px-4 py-2 text-sm font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        <ul className="space-y-2.5">
+          {users.map((u) => (
+            <UserCard
+              key={u.id}
+              u={u}
+              isSelf={u.id === auth.user.id}
+              onChanged={() => void load()}
+            />
+          ))}
+        </ul>
+        {users.length === 0 && (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            No users found.
+          </p>
+        )}
+      </Section>
+    </div>
+  );
+}
+
 type HealthData = Awaited<ReturnType<typeof api.health>>;
 
 export function SettingsModal({
   onClose,
   onSaved,
+  initialTab,
 }: {
   onClose: () => void;
   onSaved: () => void;
+  initialTab?: SettingsTab;
 }) {
+  const { auth, refreshAuth, signOut } = useUI();
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [health, setHealth] = useState<HealthData | null>(null);
@@ -614,7 +1744,33 @@ export function SettingsModal({
   const [ollamaUrl, setOllamaUrl] = useState("");
   const [localLlmUrl, setLocalLlmUrl] = useState("");
   const [localTtsUrl, setLocalTtsUrl] = useState("");
-  const [activeTab, setActiveTab] = useState<SettingsTab>("speech");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "speech");
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const isMultiUser = auth.mode === "multi-user" && auth.state === "authenticated";
+  const isAdmin =
+    !isMultiUser ||
+    (auth.mode === "multi-user" &&
+      auth.state === "authenticated" &&
+      auth.user.role === "admin");
+  const canEditLocalServers = settings?.canEditLocalServers ?? isAdmin;
+  const visibleTabs = useMemo(() => {
+    const ids: SettingsTab[] = !isMultiUser
+      ? ["speech", "servers", "sync", "data", "account", "about"]
+      : isAdmin
+        ? ["speech", "servers", "sync", "data", "account", "users", "about"]
+        : ["speech", "servers", "data", "account", "about"];
+    return SETTINGS_TABS.filter((t) => ids.includes(t.id));
+  }, [isMultiUser, isAdmin]);
+
+  useEffect(() => {
+    if (!visibleTabs.some((t) => t.id === activeTab)) {
+      setActiveTab("speech");
+    }
+  }, [visibleTabs, activeTab]);
   const [redetecting, setRedetecting] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [modelLists, setModelLists] = useState<ModelsResponse | null>(null);
@@ -770,9 +1926,7 @@ export function SettingsModal({
         defaultSpeed: speed,
         ttsModel,
         textModel,
-        ollamaUrl,
-        localLlmUrl,
-        localTtsUrl,
+        ...(canEditLocalServers ? { ollamaUrl, localLlmUrl, localTtsUrl } : {}),
       };
       if (keyTouched) patch.geminiApiKey = apiKey;
       const s = await api.updateSettings(patch);
@@ -856,10 +2010,11 @@ export function SettingsModal({
         speed !== settings.defaultSpeed ||
         ttsModel !== settings.ttsModel ||
         textModel !== settings.textModel ||
-        ollamaUrl !== (settings.ollamaUrl ?? "") ||
-        localLlmUrl !== (settings.localLlmUrl ?? "") ||
-        localTtsUrl !== (settings.localTtsUrl ?? "") ||
-        keyTouched),
+        keyTouched ||
+        (canEditLocalServers &&
+          (ollamaUrl !== (settings.ollamaUrl ?? "") ||
+            localLlmUrl !== (settings.localLlmUrl ?? "") ||
+            localTtsUrl !== (settings.localTtsUrl ?? "")))),
   );
 
   return (
@@ -880,9 +2035,9 @@ export function SettingsModal({
           <div
             role="tablist"
             aria-label="Settings categories"
-            className="flex gap-1 overflow-x-auto border-b border-zinc-200 pb-2 dark:border-zinc-800"
+            className="flex flex-wrap gap-1 border-b border-zinc-200 pb-2 dark:border-zinc-800"
           >
-            {SETTINGS_TABS.map((t) => (
+            {visibleTabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -1224,14 +2379,43 @@ export function SettingsModal({
                     {keyStatus.message}
                   </div>
                 )}
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {settings?.serverKeyConfigured
-                    ? "A server-side GEMINI_API_KEY is configured; a key saved here overrides it."
-                    : "Optional — free local NLP and local WAV voices work out of the box. Add a key (free at aistudio.google.com/apikey) only for Gemini cloud voices and multimodal Vision/Audio upgrades."}
-                </p>
+                {isMultiUser ? (
+                  <>
+                    <p
+                      className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                        settings?.canUseServerGeminiKey &&
+                        settings?.serverKeyConfigured
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                      }`}
+                    >
+                      {settings?.canUseServerGeminiKey &&
+                      settings?.serverKeyConfigured
+                        ? "The server Gemini key is enabled for your account."
+                        : "The server Gemini key is not enabled for your account."}
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      A personal key saved above is only yours — it overrides
+                      the server key for your account. Get one free at
+                      aistudio.google.com/apikey.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    {settings?.serverKeyConfigured
+                      ? "A server-side GEMINI_API_KEY is configured; a key saved here overrides it."
+                      : "Optional — free local NLP and local WAV voices work out of the box. Add a key (free at aistudio.google.com/apikey) only for Gemini cloud voices and multimodal Vision/Audio upgrades."}
+                  </p>
+                )}
               </Section>
 
               <Section title="Local Model Servers (Optional)">
+                {!canEditLocalServers && (
+                  <p className="rounded-lg bg-zinc-100 px-3 py-2 text-xs text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                    Local server endpoints are managed by your server
+                    administrator.
+                  </p>
+                )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="block">
                     <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
@@ -1242,7 +2426,8 @@ export function SettingsModal({
                       value={ollamaUrl}
                       onChange={(e) => setOllamaUrl(e.target.value)}
                       placeholder="http://127.0.0.1:11434"
-                      className={`${inputCls} min-h-[44px]`}
+                      disabled={!canEditLocalServers}
+                      className={`${inputCls} min-h-[44px] disabled:opacity-60`}
                       spellCheck={false}
                       autoComplete="off"
                     />
@@ -1256,7 +2441,8 @@ export function SettingsModal({
                       value={localLlmUrl}
                       onChange={(e) => setLocalLlmUrl(e.target.value)}
                       placeholder="http://127.0.0.1:1234/v1"
-                      className={`${inputCls} min-h-[44px]`}
+                      disabled={!canEditLocalServers}
+                      className={`${inputCls} min-h-[44px] disabled:opacity-60`}
                       spellCheck={false}
                       autoComplete="off"
                     />
@@ -1270,7 +2456,8 @@ export function SettingsModal({
                       value={localTtsUrl}
                       onChange={(e) => setLocalTtsUrl(e.target.value)}
                       placeholder="http://127.0.0.1:8880"
-                      className={`${inputCls} min-h-[44px]`}
+                      disabled={!canEditLocalServers}
+                      className={`${inputCls} min-h-[44px] disabled:opacity-60`}
                       spellCheck={false}
                       autoComplete="off"
                     />
@@ -1402,6 +2589,46 @@ export function SettingsModal({
               </Section>
             </div>
           )}
+
+          {activeTab === "account" && (
+            <div className="space-y-5">
+              {!isMultiUser ? (
+                <Section title="Accounts">
+                  <EnableMultiUserCard onEnabled={refreshAuth} />
+                </Section>
+              ) : auth.mode === "multi-user" &&
+                auth.state === "authenticated" ? (
+                <>
+                  <AccountSection
+                    auth={auth}
+                    refreshAuth={refreshAuth}
+                    isAdmin={isAdmin}
+                  />
+                  <Section title="Sign out">
+                    {auth.via !== "proxy-header" ? (
+                      <button
+                        type="button"
+                        onClick={() => void signOut()}
+                        className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                      >
+                        <LogOut size={15} />
+                        Sign out of @{auth.user.username}
+                      </button>
+                    ) : (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        Signed in via SSO.
+                      </p>
+                    )}
+                  </Section>
+                </>
+              ) : null}
+            </div>
+          )}
+
+          {activeTab === "users" &&
+            auth.mode === "multi-user" &&
+            auth.state === "authenticated" &&
+            auth.user.role === "admin" && <UsersSection auth={auth} />}
 
           {activeTab === "about" && (
             <div className="space-y-5">

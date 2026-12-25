@@ -12,7 +12,7 @@ import {
   resolveInterSentencePauseMs,
   restoreUserVolume,
 } from "@/lib/globalPlayer";
-import { offlineAudioUrl } from "@/lib/offlineStore";
+import { getActiveAudioCacheName, offlineAudioUrl } from "@/lib/offlineStore";
 import { getQueueState, popNextQueueItem } from "@/lib/queue";
 import type { DocumentDetail } from "@/lib/types";
 import { stopCloudPreview, stopVoicePreview } from "@/lib/voicePreview";
@@ -341,7 +341,8 @@ export function usePlayer(doc: DocumentDetail | null, opts: UsePlayerOpts = {}) 
         if (hash && voiceMatches && typeof caches !== "undefined") {
           try {
             const offlineUrl = offlineAudioUrl(hash);
-            const cached = await caches.match(offlineUrl);
+            const cache = await caches.open(getActiveAudioCacheName());
+            const cached = await cache.match(offlineUrl);
             if (cached) {
               const clip = {
                 url: offlineUrl,

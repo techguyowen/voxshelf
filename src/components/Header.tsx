@@ -1,12 +1,135 @@
 "use client";
 
-import { AudioLines, BarChart3, Github, Headphones, HelpCircle, Keyboard, ListMusic, Lock, Moon, Plus, Search, Settings, Sun } from "lucide-react";
+import { AudioLines, BarChart3, ChevronDown, Github, Headphones, HelpCircle, Keyboard, ListMusic, Lock, LogOut, Moon, Plus, Search, Settings, Sun, UserRound, Users } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client";
 import { getQueueState, subscribeQueue } from "@/lib/queue";
 import { useUI } from "./AppShell";
 import { useTheme } from "./ThemeContext";
+
+function UserMenu({
+  displayName,
+  username,
+  role,
+  via,
+}: {
+  displayName: string;
+  username: string;
+  role: "admin" | "user";
+  via: "session" | "proxy-header";
+}) {
+  const { openSettings, signOut } = useUI();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const initial = ((displayName || username || "?")[0] ?? "?").toUpperCase();
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open ]);
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`User menu for ${username}`}
+        className="flex min-h-[44px] items-center gap-1.5 rounded-full border border-zinc-200 py-1 pl-1 pr-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 sm:min-h-0 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+      >
+        <span className="flex h-[26px] w-[26px] items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white dark:bg-emerald-500 dark:text-zinc-950">
+          {initial}
+        </span>
+        <span className="hidden max-w-24 truncate sm:inline">{username}</span>
+        <ChevronDown size={14} className="text-zinc-400" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+        >
+          <div className="px-2.5 py-2">
+            <p className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {displayName || username}
+            </p>
+            <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+              @{username}
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  role === "admin"
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300"
+                    : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                }`}
+              >
+                {role === "admin" ? "Admin" : "User"}
+              </span>
+              {via === "proxy-header" && (
+                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
+                  SSO
+                </span>
+              )}
+            </div>
+          </div>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              openSettings("account");
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <UserRound size={15} />
+            Account &amp; Sync Tokens
+          </button>
+          {role === "admin" && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                openSettings("users");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <Users size={15} />
+              Manage Users
+            </button>
+          )}
+          <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+          {via !== "proxy-header" ? (
+            <button
+              role="menuitem"
+              onClick={() => void signOut()}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <LogOut size={15} />
+              Sign out
+            </button>
+          ) : (
+            <p className="px-2.5 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+              Signed in via SSO
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function Header({
   onImport,
@@ -20,9 +143,8 @@ export function Header({
   settingsRev: number;
 }) {
   const { theme, toggle } = useTheme();
-  const { openStats, openTutorial, openCommandPalette, openBatchAudiobook, openQueue } = useUI();
+  const { openStats, openTutorial, openCommandPalette, openBatchAudiobook, openQueue, auth, signOut } = useUI();
   const [hasKey, setHasKey] = useState<boolean | null>(null);
-  const [locked, setLocked] = useState(false);
   const [queueCount, setQueueCount] = useState(() =>
     typeof window === "undefined" ? 0 : getQueueState().items.length,
   );
@@ -39,25 +161,10 @@ export function Header({
       .catch(() => {
         if (live) setHasKey(null);
       });
-    api
-      .authStatus()
-      .then((s) => {
-        if (live) setLocked(s.locked);
-      })
-      .catch(() => {});
     return () => {
       live = false;
     };
   }, [settingsRev]);
-
-  async function lockNow() {
-    try {
-      await api.authLogout();
-    } catch {
-      // Cookie may already be gone; reloading still re-locks the UI.
-    }
-    window.location.reload();
-  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/90 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
@@ -199,15 +306,24 @@ export function Header({
             <Github size={19} />
           </a>
 
-          {locked && (
+          {auth.mode === "api-key" && (
             <button
-              onClick={() => void lockNow()}
+              onClick={() => void signOut()}
               className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:min-h-0 sm:min-w-0 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
               aria-label="Lock now"
               title="Lock now (clears this browser's access)"
             >
               <Lock size={19} />
             </button>
+          )}
+
+          {auth.mode === "multi-user" && auth.state === "authenticated" && (
+            <UserMenu
+              displayName={auth.user.displayName}
+              username={auth.user.username}
+              role={auth.user.role}
+              via={auth.via}
+            />
           )}
 
           <button

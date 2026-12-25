@@ -2,6 +2,7 @@
 
 import type { AmbientPreset, AmbientState } from "./types";
 import { sleepFadeVolume } from "./globalPlayer";
+import { getUserItem, setUserItem } from "./userStorage";
 
 const AMBIENT_KEY = "vs-ambient-audio";
 const LOOP_SECONDS = 5;
@@ -14,7 +15,7 @@ function defaultState(): AmbientState {
 
 function load(): AmbientState {
   try {
-    const raw = localStorage.getItem(AMBIENT_KEY);
+    const raw = getUserItem(AMBIENT_KEY);
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw) as Partial<AmbientState>;
     return {
@@ -41,11 +42,7 @@ function current(): AmbientState {
 }
 
 function persist(): void {
-  try {
-    localStorage.setItem(AMBIENT_KEY, JSON.stringify(state));
-  } catch {
-    // ignore
-  }
+  setUserItem(AMBIENT_KEY, JSON.stringify(state));
 }
 
 function emit(): void {
@@ -333,4 +330,16 @@ export function notifyNarrationPlaying(isPlaying: boolean): void {
 export function applyAmbientSleepFade(remainingSec: number | null): void {
   sleepRemainingSec = remainingSec;
   applyGain();
+}
+
+/** Reload ambient preferences when switching accounts without auto-playing audio. */
+export function switchAmbientUser(): void {
+  stopSources();
+  try {
+    void ctx?.suspend().catch(() => undefined);
+  } catch {
+    // ignore
+  }
+  state = typeof window === "undefined" ? defaultState() : load();
+  emit();
 }

@@ -83,6 +83,8 @@ export function stopCloudPreview(): void {
   if (!previewAudio) return;
   try {
     previewAudio.pause();
+    previewAudio.removeAttribute("src");
+    previewAudio.load();
   } catch {
     // ignore
   }

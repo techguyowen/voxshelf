@@ -2,6 +2,8 @@
 // Strips boilerplate from speech audio: headers, footers, footnotes, tables,
 // formulas, citations, URLs, and parenthetical/bracketed/braced asides.
 
+import { getUserItem, setUserItem } from "./userStorage";
+
 export type AutoSkipMode = "ai" | "rules";
 
 export interface AutoSkipOptions {
@@ -39,8 +41,7 @@ const LEGACY_AUTOSKIP_KEY = "vf-autoskip";
 
 export function loadAutoSkip(): AutoSkipOptions {
   try {
-    const raw =
-      localStorage.getItem(AUTOSKIP_KEY) ?? localStorage.getItem(LEGACY_AUTOSKIP_KEY);
+    const raw = getUserItem(AUTOSKIP_KEY, LEGACY_AUTOSKIP_KEY);
     if (!raw) return DEFAULT_AUTOSKIP;
     const parsed = JSON.parse(raw) as Partial<AutoSkipOptions>;
     return { ...DEFAULT_AUTOSKIP, ...parsed };
@@ -50,11 +51,7 @@ export function loadAutoSkip(): AutoSkipOptions {
 }
 
 export function saveAutoSkip(opts: AutoSkipOptions): void {
-  try {
-    localStorage.setItem(AUTOSKIP_KEY, JSON.stringify(opts));
-  } catch {
-    // private mode etc.
-  }
+  setUserItem(AUTOSKIP_KEY, JSON.stringify(opts));
 }
 
 const URL_RE =

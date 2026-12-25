@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, downloadTextFile, formatBytes, safeFilename } from "@/lib/client";
+import { ApiError, api, downloadTextFile, formatBytes, safeFilename } from "@/lib/client";
 import {
   getOfflineDocument,
   listOfflineDocuments,
@@ -44,6 +44,7 @@ import {
 import { enqueueDocument, enqueueMultiple, getQueueState, subscribeQueue } from "@/lib/queue";
 import { estimateSecondsLeft, formatDuration } from "@/lib/readingTime";
 import type { DocumentSummary, Folder, SourceType } from "@/lib/types";
+import { getUserItem, setUserItem } from "@/lib/userStorage";
 import { useUI } from "./AppShell";
 import { BatchAudiobookModal } from "./BatchAudiobookModal";
 import { Modal } from "./Modal";
@@ -151,17 +152,17 @@ export function Library() {
   const [tag, setTag] = useState("");
   const [sort, setSort] = useState(() => {
     if (typeof window === "undefined") return "updated";
-    return localStorage.getItem("vs-library-sort") || "updated";
+    return getUserItem("vs-library-sort") || "updated";
   });
   const [showArchived, setShowArchived] = useState(false);
   const [view, setView] = useState<"grid" | "list">(() => {
     if (typeof window === "undefined") return "grid";
-    return (localStorage.getItem("vs-library-view") as "grid" | "list") || "grid";
+    return (getUserItem("vs-library-view") as "grid" | "list") || "grid";
   });
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(() => {
     if (typeof window === "undefined") return false;
-    return localStorage.getItem("voxshelf_zerokey_banner_dismissed") === "1";
+    return getUserItem("voxshelf_zerokey_banner_dismissed") === "1";
   });
   const [sampleBusy, setSampleBusy] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -285,6 +286,12 @@ export function Library() {
       setDocs(res.documents);
       setTags(res.tags);
     } catch (e) {
+      // Never serve offline cache on authentication/authorization failures.
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setError(e.message);
+        setLoading(false);
+        return;
+      }
       // Server unreachable: fall back to books stored on this device.
       try {
         const offline = await listOfflineDocuments();
@@ -700,11 +707,7 @@ export function Library() {
 
   function dismissZeroKeyBanner() {
     setBannerDismissed(true);
-    try {
-      localStorage.setItem("voxshelf_zerokey_banner_dismissed", "1");
-    } catch {
-      // ignore
-    }
+    setUserItem("voxshelf_zerokey_banner_dismissed", "1");
   }
 
   function queueDoc(doc: DocumentSummary) {
@@ -833,7 +836,7 @@ export function Library() {
           <button
             onClick={() => {
               setView("grid");
-              localStorage.setItem("vs-library-view", "grid");
+              setUserItem("vs-library-view", "grid");
             }}
             className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 ${view === "grid" ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
             aria-label="Grid view"
@@ -844,7 +847,7 @@ export function Library() {
           <button
             onClick={() => {
               setView("list");
-              localStorage.setItem("vs-library-view", "list");
+              setUserItem("vs-library-view", "list");
             }}
             className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 ${view === "list" ? "bg-zinc-200 dark:bg-zinc-800" : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
             aria-label="List view"
@@ -981,11 +984,7 @@ export function Library() {
             onChange={(e) => {
               const next = e.target.value;
               setSort(next);
-              try {
-                localStorage.setItem("vs-library-sort", next);
-              } catch {
-                // ignore
-              }
+              setUserItem("vs-library-sort", next);
             }}
             className="min-h-[44px] rounded-lg border border-zinc-300 px-2 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
             aria-label="Sort"
@@ -1056,7 +1055,7 @@ export function Library() {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={openSettings}
+              onClick={() => openSettings()}
               className="flex min-h-[44px] items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 font-semibold text-emerald-800 hover:bg-emerald-100 sm:min-h-0 sm:py-1.5 dark:border-emerald-800 dark:bg-zinc-900 dark:text-emerald-300 dark:hover:bg-emerald-950"
             >
               <Settings size={13} />

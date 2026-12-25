@@ -16,6 +16,70 @@ export const OFFLINE_DB_NAME = "voxshelf_offline_v1";
 export const OFFLINE_DOC_STORE = "documents";
 export const OFFLINE_AUDIO_CACHE = "voxshelf-offline-audio-v1";
 
+let activeOfflineUserId: string | null = null;
+let activeOfflineMultiUser = false;
+
+function resolveDbName(userId: string | null, multiUser: boolean): string {
+  if (!multiUser || !userId || userId === "default") {
+    return OFFLINE_DB_NAME;
+  }
+  return `voxshelf_offline_u_${userId}`;
+}
+
+function resolveAudioCacheName(
+  userId: string | null,
+  multiUser: boolean,
+): string {
+  if (!multiUser || !userId || userId === "default") {
+    return OFFLINE_AUDIO_CACHE;
+  }
+  return `${OFFLINE_AUDIO_CACHE}-${userId}`;
+}
+
+export function setOfflineUserScope(
+  userId: string | null,
+  multiUser: boolean,
+): void {
+  activeOfflineUserId = userId;
+  activeOfflineMultiUser = multiUser;
+}
+
+export function getActiveAudioCacheName(): string {
+  return resolveAudioCacheName(activeOfflineUserId, activeOfflineMultiUser);
+}
+
+function getActiveOfflineDbName(): string {
+  return resolveDbName(activeOfflineUserId, activeOfflineMultiUser);
+}
+
+/** Delete both IndexedDB database and CacheStorage audio cache for a user. */
+export async function purgeOfflineDataForUser(
+  userId: string | null,
+  multiUser: boolean,
+): Promise<void> {
+  const cacheName = resolveAudioCacheName(userId, multiUser);
+  const dbName = resolveDbName(userId, multiUser);
+  if (cacheSupported()) {
+    try {
+      await caches.delete(cacheName);
+    } catch {
+      // Best-effort.
+    }
+  }
+  if (idbSupported()) {
+    await new Promise<void>((resolve) => {
+      try {
+        const req = indexedDB.deleteDatabase(dbName);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+        req.onblocked = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
 export type OfflineProgress = (
   done: number,
   total: number,
@@ -69,7 +133,7 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB is not available in this browser."));
       return;
     }
-    const req = indexedDB.open(OFFLINE_DB_NAME, 1);
+    const req = indexedDB.open(getActiveOfflineDbName(), 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(OFFLINE_DOC_STORE)) {
@@ -171,7 +235,7 @@ export async function saveDocumentToDevice(
     return;
   }
 
-  const cache = await caches.open(OFFLINE_AUDIO_CACHE);
+  const cache = await caches.open(getActiveAudioCacheName());
   const voice = doc.voice;
   const stylePrompt = doc.stylePrompt || undefined;
   // Work on a copy so freshly synthesized audio hashes are persisted.
@@ -266,7 +330,7 @@ export async function removeDocumentFromDevice(docId: string): Promise<void> {
   const record = await idbGet(docId);
   if (cacheSupported()) {
     try {
-      const cache = await caches.open(OFFLINE_AUDIO_CACHE);
+      const cache = await caches.open(getActiveAudioCacheName());
       const hashes = new Set<string>();
       for (const s of record?.doc.sentences ?? []) {
         if (s.audioHash) hashes.add(s.audioHash);
@@ -342,7 +406,7 @@ export async function getDeviceStorageEstimate(): Promise<{
 export async function clearAllDeviceStorage(): Promise<void> {
   if (cacheSupported()) {
     try {
-      await caches.delete(OFFLINE_AUDIO_CACHE);
+      await caches.delete(getActiveAudioCacheName());
     } catch {
       // Best-effort.
     }
@@ -356,7 +420,8 @@ export async function clearAllDeviceStorage(): Promise<void> {
 export async function hasOfflineAudio(url: string): Promise<boolean> {
   if (!cacheSupported()) return false;
   try {
-    return (await caches.match(url)) != null;
+    const cache = await caches.open(getActiveAudioCacheName());
+    return (await cache.match(url)) != null;
   } catch {
     return false;
   }

@@ -36,8 +36,9 @@ import {
   useState,
 } from "react";
 import { usePlayer } from "@/hooks/usePlayer";
-import { api, downloadTextFile, formatBytes, safeFilename } from "@/lib/client";
+import { ApiError, api, downloadTextFile, formatBytes, safeFilename } from "@/lib/client";
 import { clearNowPlaying, getSharedAudio, publishNowPlaying } from "@/lib/globalPlayer";
+import { getUserItem, setUserItem } from "@/lib/userStorage";
 import { buildMasterStudyGuideMarkdown } from "@/lib/studyGuide";
 import {
   getOfflineDocument,
@@ -131,8 +132,7 @@ const TRANSLATION_LANGUAGES: TranslationLanguage[] = [
 
 function loadPrefs(): ReaderPrefs {
   try {
-    const raw =
-      localStorage.getItem(PREFS_KEY) ?? localStorage.getItem(LEGACY_PREFS_KEY);
+    const raw = getUserItem(PREFS_KEY, LEGACY_PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<ReaderPrefs>;
     return {
@@ -984,11 +984,7 @@ export function ReaderView({ docId }: { docId: string }) {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    } catch {
-      // ignore
-    }
+    setUserItem(PREFS_KEY, JSON.stringify(prefs));
   }, [prefs]);
 
   useEffect(() => {
@@ -1017,19 +1013,21 @@ export function ReaderView({ docId }: { docId: string }) {
         setLoading(false);
       })
       .catch(async (e) => {
-        // Server unreachable: fall back to the on-device copy, if any.
-        try {
-          const offline = await getOfflineDocument(docId);
-          if (offline && live) {
-            setDoc(offline);
-            setBookmarks(offline.bookmarks);
-            setHighlights(offline.highlights || []);
-            setOfflineMode(true);
-            setLoading(false);
-            return;
+        if (!(e instanceof ApiError && (e.status === 401 || e.status === 403))) {
+          // Server unreachable: fall back to the on-device copy, if any.
+          try {
+            const offline = await getOfflineDocument(docId);
+            if (offline && live) {
+              setDoc(offline);
+              setBookmarks(offline.bookmarks);
+              setHighlights(offline.highlights || []);
+              setOfflineMode(true);
+              setLoading(false);
+              return;
+            }
+          } catch {
+            // Ignore and report the original load failure below.
           }
-        } catch {
-          // Ignore and report the original load failure below.
         }
         if (!live) return;
         setLoadError(e instanceof Error ? e.message : "Failed to load document.");

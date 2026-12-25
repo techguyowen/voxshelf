@@ -11,6 +11,7 @@ import {
   type PlaybackPacingSettings,
   type ReaderPageWidth,
 } from "@/lib/types";
+import { getUserItem, setUserItem } from "@/lib/userStorage";
 import { useTheme, type ThemeMode } from "./ThemeContext";
 
 export type CursorColor = "yellow" | "blue" | "green" | "purple" | "pink" | "orange" | "carolina";
@@ -51,8 +52,7 @@ const LEGACY_APPEARANCE_KEY = "vf-appearance";
 
 export function loadAppearance(): AppearancePrefs {
   try {
-    const raw =
-      localStorage.getItem(APPEARANCE_KEY) ?? localStorage.getItem(LEGACY_APPEARANCE_KEY);
+    const raw = getUserItem(APPEARANCE_KEY, LEGACY_APPEARANCE_KEY);
     if (!raw) return { ...DEFAULT_APPEARANCE };
     const parsed = JSON.parse(raw) as Partial<AppearancePrefs>;
     const merged = { ...DEFAULT_APPEARANCE, ...parsed };
@@ -65,11 +65,7 @@ export function loadAppearance(): AppearancePrefs {
 }
 
 export function saveAppearance(prefs: AppearancePrefs): void {
-  try {
-    localStorage.setItem(APPEARANCE_KEY, JSON.stringify(prefs));
-  } catch {
-    // ignore
-  }
+  setUserItem(APPEARANCE_KEY, JSON.stringify(prefs));
 }
 
 export const CURSOR_COLORS: { id: CursorColor; label: string; swatch: string }[] = [

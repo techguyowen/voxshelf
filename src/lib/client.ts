@@ -1,6 +1,8 @@
 // Client-side API helpers (fetch wrappers) + small formatters.
 
 import type {
+  AdminUserSummary,
+  ApiTokenSummary,
   AudiobookExportFormat,
   AudioTranscribeAndNoteResult,
   AuthStatus,
@@ -28,6 +30,7 @@ import type {
   PrerenderStats,
   PronunciationRule,
   PublicSettings,
+  PublicUser,
   QuizResult,
   ReadingSessionInput,
   ReadingStats,
@@ -38,6 +41,7 @@ import type {
   SyncSummaryDto,
   TranslationLanguage,
   TtsResponse,
+  UserRole,
   VoiceInfo,
 } from "./types";
 
@@ -50,7 +54,7 @@ export class ApiError extends Error {
   }
 }
 
-async function parse<T>(res: Response): Promise<T> {
+async function parse<T>(res: Response, url?: string): Promise<T> {
   if (!res.ok) {
     let message = `Request failed (HTTP ${res.status})`;
     try {
@@ -59,13 +63,20 @@ async function parse<T>(res: Response): Promise<T> {
     } catch {
       // keep default
     }
+    if (
+      res.status === 401 &&
+      typeof window !== "undefined" &&
+      (!url || !url.startsWith("/api/auth/"))
+    ) {
+      window.dispatchEvent(new CustomEvent("voxshelf:unauthorized"));
+    }
     throw new ApiError(message, res.status);
   }
   return (await res.json()) as T;
 }
 
 async function get<T>(url: string): Promise<T> {
-  return parse<T>(await fetch(url, { cache: "no-store" }));
+  return parse<T>(await fetch(url, { cache: "no-store" }), url);
 }
 
 async function send<T>(url: string, method: string, body?: unknown): Promise<T> {
@@ -75,6 +86,7 @@ async function send<T>(url: string, method: string, body?: unknown): Promise<T> 
       headers: { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
+    url,
   );
 }
 
@@ -135,6 +147,9 @@ export const api = {
         if (body?.error) message = body.error;
       } catch {
         // keep default
+      }
+      if (res.status === 401 && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("voxshelf:unauthorized"));
       }
       throw new ApiError(message, res.status);
     }
@@ -388,9 +403,91 @@ export const api = {
   },
 
   authStatus: () => get<AuthStatus>("/api/auth/status"),
-  authLogin: (key: string) =>
-    send<{ ok: boolean; locked: boolean }>("/api/auth/login", "POST", { key }),
+  authSetup: (input: { username: string; displayName?: string; password: string }) =>
+    send<{ ok: boolean; user: PublicUser }>("/api/auth/setup", "POST", input),
+  authLogin: (
+    input: string | { key: string } | { username: string; password: string },
+  ) =>
+    send<{ ok: boolean; locked: boolean; user?: PublicUser }>(
+      "/api/auth/login",
+      "POST",
+      typeof input === "string" ? { key: input } : input,
+    ),
+  authRegister: (input: { username: string; displayName?: string; password: string }) =>
+    send<{ ok: boolean; user: PublicUser }>("/api/auth/register", "POST", input),
   authLogout: () => send<{ ok: boolean }>("/api/auth/logout", "POST"),
+
+  getAccount: () =>
+    get<{ user: PublicUser; sessionsCount: number }>("/api/account"),
+  updateAccount: (patch: { displayName: string }) =>
+    send<{ user: PublicUser }>("/api/account", "PATCH", patch),
+  changePassword: (input: { currentPassword: string; newPassword: string }) =>
+    send<{ ok: boolean; revokedOtherSessions: number }>(
+      "/api/account/password",
+      "POST",
+      input,
+    ),
+  revokeOtherSessions: () =>
+    send<{ ok: boolean; revoked: number }>(
+      "/api/account/sessions/revoke-others",
+      "POST",
+    ),
+  listApiTokens: () =>
+    get<{ tokens: ApiTokenSummary[] }>("/api/account/tokens"),
+  createApiToken: (input: { label: string; scopes?: ("sync" | "api")[] }) =>
+    send<{ token: ApiTokenSummary; secret: string }>(
+      "/api/account/tokens",
+      "POST",
+      input,
+    ),
+  revokeApiToken: (id: string) =>
+    send<{ ok: boolean }>(`/api/account/tokens/${encodeURIComponent(id)}`, "DELETE"),
+
+  adminListUsers: () =>
+    get<{
+      users: AdminUserSummary[];
+      registrationOpen: boolean;
+      allowServerGeminiKeyDefault: boolean;
+      serverKeyConfigured: boolean;
+    }>("/api/admin/users"),
+  adminCreateUser: (input: {
+    username: string;
+    displayName?: string;
+    password: string;
+    role?: UserRole;
+    allowServerGeminiKey?: boolean;
+  }) => send<{ user: PublicUser }>("/api/admin/users", "POST", input),
+  adminUpdateUser: (
+    id: string,
+    patch: {
+      displayName?: string;
+      role?: UserRole;
+      disabled?: boolean;
+      allowServerGeminiKey?: boolean;
+    },
+  ) =>
+    send<{ user: PublicUser }>(
+      `/api/admin/users/${encodeURIComponent(id)}`,
+      "PATCH",
+      patch,
+    ),
+  adminResetUserPassword: (id: string, newPassword: string) =>
+    send<{ ok: boolean }>(
+      `/api/admin/users/${encodeURIComponent(id)}/reset-password`,
+      "POST",
+      { newPassword },
+    ),
+  adminDeleteUser: (id: string) =>
+    send<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(id)}`, "DELETE"),
+  adminUpdateAuthSettings: (patch: {
+    registrationOpen?: boolean;
+    allowServerGeminiKeyDefault?: boolean;
+  }) =>
+    send<{ registrationOpen: boolean; allowServerGeminiKeyDefault: boolean }>(
+      "/api/admin/auth-settings",
+      "PATCH",
+      patch,
+    ),
 };
 
 export function formatBytes(bytes: number): string {
