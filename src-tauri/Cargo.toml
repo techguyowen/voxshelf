@@ -1,6 +1,6 @@
 [package]
 name = "voxshelf"
-version = "1.4.0"
+version = "1.5.0"
 description = "VoxShelf - self-hostable text-to-speech app powered by Gemini"
 authors = ["VoxShelf"]
 edition = "2021"
