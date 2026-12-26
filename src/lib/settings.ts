@@ -1,4 +1,4 @@
-import { isMultiUserActive as isMultiUser } from "./users";
+import { isMultiUserActive as isMultiUser, isSharedAudioCacheEnabled } from "./users";
 import { dbGet, dbRun } from "./db";
 import type { PublicSettings } from "./types";
 import { currentUserScope } from "./userContext";
@@ -122,5 +122,6 @@ export function getPublicSettings(): PublicSettings {
     canEditLocalServers: isAdmin,
     isAdmin,
     multiUser,
+    sharedAudioCache: isMultiUser() ? isSharedAudioCacheEnabled() : false,
   };
 }

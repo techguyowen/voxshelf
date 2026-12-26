@@ -1,7 +1,8 @@
 import path from "path";
-import { existsSync, rmSync } from "fs";
+import { existsSync, lstatSync, readdirSync, rmSync, statSync, unlinkSync } from "fs";
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "crypto";
 import {
+  addColumnIfNotExists,
   evictUserDb,
   getPooledDbIfOpen,
   openSqliteFile,
@@ -12,17 +13,23 @@ import {
   ensureAuthDir,
   ensureDirs,
   getAuthDbPath,
+  getDataDir,
   getLegacyTargetDbPath,
   getLegacyVocalflowDbPath,
+  getSharedAudioDir,
   getUsersDir,
   isPathInside,
   resolveUserPaths,
+  sharedAudioFilePath,
 } from "./paths";
 import type { UserScope } from "./userContext";
 import type {
   AdminUserSummary,
   ApiTokenSummary,
+  InviteSummary,
   PublicUser,
+  SharedDocumentSummary,
+  SharedWithTarget,
   UserAuthSource,
   UserRole,
 } from "./types";
@@ -42,12 +49,22 @@ export class UserAuthError extends Error {
 export interface UserRecord extends PublicUser {
   passwordHash: string | null;
   storageRoot: "legacy" | "users";
+  quotaBytes: number | null;
   updatedAt: string;
 }
 
 interface AuthDbState {
   path: string;
   handle: DbHandle;
+  engine: string;
+}
+
+export function getAuthDbEngine(): string {
+  const existing = globalStore[AUTH_DB_KEY];
+  if (existing) return existing.engine;
+  if (!hasAuthDbFile()) return "none";
+  getAuthDb();
+  return globalStore[AUTH_DB_KEY]?.engine ?? "none";
 }
 
 const AUTH_DB_KEY = Symbol.for("voxshelf.authDb");
@@ -268,9 +285,47 @@ export function getAuthDb(): DbHandle {
     closeAuthDb();
   }
   ensureAuthDir();
-  const { handle } = openSqliteFile(targetPath);
+  const { handle, engine } = openSqliteFile(targetPath);
   handle.exec(AUTH_SCHEMA);
-  globalStore[AUTH_DB_KEY] = { path: targetPath, handle };
+  addColumnIfNotExists(handle, "users", "quota_bytes", "INTEGER");
+  handle.exec(`
+CREATE TABLE IF NOT EXISTS invites (
+  id TEXT PRIMARY KEY,
+  code_prefix TEXT NOT NULL,
+  code_hash TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL DEFAULT 'user',
+  max_uses INTEGER NOT NULL DEFAULT 1,
+  uses INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  revoked_at TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS shared_documents (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  shared_with_user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  author TEXT,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  sentence_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(owner_id, doc_id, shared_with_user_id),
+  FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_shared_docs_target ON shared_documents(shared_with_user_id);
+CREATE INDEX IF NOT EXISTS idx_shared_docs_owner_doc ON shared_documents(owner_id, doc_id);
+CREATE TABLE IF NOT EXISTS shared_audio_refs (
+  hash TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (hash, user_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_shared_audio_refs_hash ON shared_audio_refs(hash);
+`);
+  globalStore[AUTH_DB_KEY] = { path: targetPath, handle, engine };
   return handle;
 }
 
@@ -358,6 +413,25 @@ export function setAllowServerGeminiKeyDefault(allow: boolean): void {
   setServerMeta("allow_server_gemini_key_default", allow ? "1" : "0");
 }
 
+function parseQuotaBytes(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+
+export function validateQuotaBytes(v: number | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  if (!Number.isInteger(v) || (v as number) < 0) {
+    throw new UserAuthError(
+      "quotaBytes must be null or a non-negative integer.",
+      400,
+      "INVALID_QUOTA",
+    );
+  }
+  return v as number;
+}
+
 function rowToUserRecord(row: Record<string, unknown>): UserRecord {
   return {
     id: String(row.id),
@@ -369,6 +443,7 @@ function rowToUserRecord(row: Record<string, unknown>): UserRecord {
     disabled: Boolean(row.is_disabled),
     allowServerGeminiKey: Boolean(row.allow_server_gemini_key),
     storageRoot: row.storage_root === "legacy" ? "legacy" : "users",
+    quotaBytes: parseQuotaBytes(row.quota_bytes),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     lastLoginAt: row.last_login_at ? String(row.last_login_at) : null,
@@ -384,6 +459,7 @@ export function toPublicUser(user: UserRecord): PublicUser {
     authSource: user.authSource,
     disabled: user.disabled,
     allowServerGeminiKey: user.allowServerGeminiKey,
+    quotaBytes: user.quotaBytes ?? null,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
   };
@@ -490,6 +566,7 @@ export async function createUser(input: {
   authSource?: UserAuthSource;
   allowServerGeminiKey?: boolean;
   storageRoot?: "legacy" | "users";
+  quotaBytes?: number | null;
 }): Promise<PublicUser> {
   const username = validateUsername(input.username);
   const authSource: UserAuthSource = input.authSource ?? "local";
@@ -510,6 +587,7 @@ export async function createUser(input: {
   const storageRoot: "legacy" | "users" = input.storageRoot ?? "users";
   const id = storageRoot === "legacy" ? "default" : `usr_${randomUUID()}`;
   const displayName = (input.displayName || "").trim() || username;
+  const quotaBytes = validateQuotaBytes(input.quotaBytes);
   const now = new Date().toISOString();
 
   let created: UserRecord;
@@ -518,8 +596,8 @@ export async function createUser(input: {
       db.prepare(
         `INSERT INTO users (
           id, username, display_name, password_hash, role, auth_source,
-          is_disabled, allow_server_gemini_key, storage_root, created_at, updated_at, last_login_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, NULL)`,
+          is_disabled, allow_server_gemini_key, storage_root, quota_bytes, created_at, updated_at, last_login_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL)`,
       ).run(
         id,
         username,
@@ -529,6 +607,7 @@ export async function createUser(input: {
         authSource,
         allowServerGeminiKey ? 1 : 0,
         storageRoot,
+        quotaBytes,
         now,
         now,
       );
@@ -610,6 +689,7 @@ export async function updateUser(
     disabled?: boolean;
     allowServerGeminiKey?: boolean;
     password?: string;
+    quotaBytes?: number | null;
   },
 ): Promise<PublicUser> {
   const existing = getUserRecordById(userId);
@@ -663,11 +743,15 @@ export async function updateUser(
       patch.allowServerGeminiKey ?? current.allowServerGeminiKey;
     const nextPasswordHash =
       newPasswordHash !== undefined ? newPasswordHash : current.passwordHash;
+    const nextQuotaBytes =
+      patch.quotaBytes !== undefined
+        ? validateQuotaBytes(patch.quotaBytes)
+        : current.quotaBytes;
 
     db.prepare(
       `UPDATE users
        SET display_name = ?, role = ?, is_disabled = ?, allow_server_gemini_key = ?,
-           password_hash = ?, updated_at = ?
+           password_hash = ?, quota_bytes = ?, updated_at = ?
        WHERE id = ?`,
     ).run(
       nextDisplayName,
@@ -675,6 +759,7 @@ export async function updateUser(
       nextDisabled ? 1 : 0,
       nextAllowKey ? 1 : 0,
       nextPasswordHash,
+      nextQuotaBytes,
       now,
       userId,
     );
@@ -740,6 +825,19 @@ export function deleteUser(userId: string, actorUserId?: string): void {
   });
 
   evictUserDb(userId);
+  let orphanHashes: string[] = [];
+  try {
+    orphanHashes = removeAllUserSharedAudioRefs(userId);
+  } catch {
+    orphanHashes = [];
+  }
+  for (const h of orphanHashes) {
+    try {
+      unlinkSync(sharedAudioFilePath(h));
+    } catch {
+      // Already gone; nothing to clean.
+    }
+  }
   getAuthDb().prepare("DELETE FROM users WHERE id = ?").run(userId);
 
   if (target.storageRoot === "users") {
@@ -797,9 +895,429 @@ export function listAdminUsers(): AdminUserSummary[] {
     return {
       ...toPublicUser(rec),
       docCount: getUserDocCount(rec.id, rec.storageRoot),
+      storageBytes: getUserStorageBytes(rec.id, rec.storageRoot),
       storageRoot: rec.storageRoot,
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Disk usage & quotas
+// ---------------------------------------------------------------------------
+
+export function getDirectoryBytes(dir: string): number {
+  let entries: import("fs").Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    try {
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) total += getDirectoryBytes(full);
+      else if (st.isFile()) total += st.size;
+    } catch {
+      // Skip unreadable entries.
+    }
+  }
+  return total;
+}
+
+export function getUserStorageBytes(
+  userId: string,
+  storageRoot: "legacy" | "users",
+): number {
+  if (storageRoot === "users") {
+    try {
+      return getDirectoryBytes(resolveUserPaths(userId, "users").baseDir);
+    } catch {
+      return 0;
+    }
+  }
+  const dataDir = getDataDir();
+  let total = 0;
+  for (const f of ["voxshelf.db", "voxshelf.db-wal", "voxshelf.db-shm"]) {
+    try {
+      const st = statSync(path.join(dataDir, f));
+      if (st.isFile()) total += st.size;
+    } catch {
+      // Missing file contributes nothing.
+    }
+  }
+  for (const d of ["audio", "recordings", "uploads"]) {
+    total += getDirectoryBytes(path.join(dataDir, d));
+  }
+  return total;
+}
+
+export function assertUserQuota(userId: string, extraBytes: number): void {
+  if (!isMultiUserActive()) return;
+  const user = getUserRecordById(userId);
+  if (!user || user.quotaBytes == null) return;
+  if (!Number.isFinite(extraBytes) || extraBytes < 0) extraBytes = 0;
+  const used = getUserStorageBytes(userId, user.storageRoot);
+  if (used + extraBytes > user.quotaBytes) {
+    throw new UserAuthError("Storage quota exceeded.", 507, "QUOTA_EXCEEDED");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Invites (vxi_...)
+// ---------------------------------------------------------------------------
+
+const HASH_RE = /^[0-9a-f]{8,128}$/i;
+
+function rowToInviteSummary(row: Record<string, unknown>): InviteSummary {
+  return {
+    id: String(row.id),
+    codePrefix: String(row.code_prefix),
+    role: row.role === "admin" ? "admin" : "user",
+    maxUses: Number(row.max_uses),
+    uses: Number(row.uses),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function createInvite(
+  createdBy: string,
+  opts?: { role?: UserRole; maxUses?: number; expiresInDays?: number | null },
+): { invite: InviteSummary; code: string } {
+  const role: UserRole = opts?.role === "admin" ? "admin" : "user";
+  const rawMax = opts?.maxUses ?? 1;
+  const maxUses = Math.min(
+    1000,
+    Math.max(1, Math.floor(Number(rawMax)) || 1),
+  );
+  let expiresAt: string | null = null;
+  if (opts?.expiresInDays !== null && opts?.expiresInDays !== undefined) {
+    const days = Math.min(
+      365,
+      Math.max(1, Math.floor(Number(opts.expiresInDays)) || 1),
+    );
+    expiresAt = new Date(Date.now() + days * 86400_000).toISOString();
+  }
+  const code = `vxi_${randomBytes(12).toString("base64url")}`;
+  const codePrefix = code.slice(0, 10);
+  const codeHash = sha256Hex(code);
+  const id = `inv_${randomUUID()}`;
+  const now = new Date().toISOString();
+  getAuthDb()
+    .prepare(
+      `INSERT INTO invites (id, code_prefix, code_hash, role, max_uses, uses, expires_at, revoked_at, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)`,
+    )
+    .run(id, codePrefix, codeHash, role, maxUses, expiresAt, createdBy, now);
+  const row = getAuthDb().prepare("SELECT * FROM invites WHERE id = ?").get(id);
+  return { invite: rowToInviteSummary(row!), code };
+}
+
+export function listInvites(): InviteSummary[] {
+  if (!hasAuthDbFile()) return [];
+  const rows = getAuthDb()
+    .prepare("SELECT * FROM invites ORDER BY created_at DESC")
+    .all();
+  return rows.map(rowToInviteSummary);
+}
+
+export function revokeInvite(id: string): boolean {
+  if (!hasAuthDbFile()) return false;
+  const now = new Date().toISOString();
+  const res = getAuthDb()
+    .prepare(
+      "UPDATE invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+    )
+    .run(now, id);
+  return res.changes > 0;
+}
+
+export function consumeInviteCode(code: string): { role: UserRole } {
+  if (!code || !hasAuthDbFile()) {
+    throw new UserAuthError("Invalid or expired invite code.", 403, "INVALID_INVITE");
+  }
+  return authTransaction((db) => {
+    const row = db
+      .prepare("SELECT * FROM invites WHERE code_hash = ?")
+      .get(sha256Hex(code)) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw new UserAuthError("Invalid or expired invite code.", 403, "INVALID_INVITE");
+    }
+    if (row.revoked_at) {
+      throw new UserAuthError("Invalid or expired invite code.", 403, "INVALID_INVITE");
+    }
+    if (row.expires_at && Date.parse(String(row.expires_at)) <= Date.now()) {
+      throw new UserAuthError("Invalid or expired invite code.", 403, "INVALID_INVITE");
+    }
+    if (Number(row.uses) >= Number(row.max_uses)) {
+      throw new UserAuthError("Invalid or expired invite code.", 403, "INVALID_INVITE");
+    }
+    db.prepare("UPDATE invites SET uses = uses + 1 WHERE id = ?").run(String(row.id));
+    return { role: row.role === "admin" ? "admin" : ("user" as UserRole) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Shared documents (read-only shelves)
+// ---------------------------------------------------------------------------
+
+interface SharedDocRow extends Record<string, unknown> {
+  id: string;
+  doc_id: string;
+  owner_id: string;
+  shared_with_user_id: string;
+  title: string;
+  author: string | null;
+  word_count: number;
+  sentence_count: number;
+  created_at: string;
+}
+
+function toSharedTarget(
+  row: SharedDocRow,
+  username: string,
+  displayName: string,
+): SharedWithTarget {
+  return {
+    id: String(row.id),
+    sharedWithUserId: String(row.shared_with_user_id),
+    sharedWithUsername: username,
+    sharedWithDisplayName: displayName,
+    createdAt: String(row.created_at),
+  };
+}
+
+function toSharedSummary(
+  row: SharedDocRow,
+  ownerUsername: string,
+  ownerDisplayName: string,
+): SharedDocumentSummary {
+  return {
+    id: String(row.id),
+    docId: String(row.doc_id),
+    ownerId: String(row.owner_id),
+    ownerUsername,
+    ownerDisplayName,
+    title: String(row.title),
+    author: row.author ? String(row.author) : null,
+    wordCount: Number(row.word_count ?? 0),
+    sentenceCount: Number(row.sentence_count ?? 0),
+    sharedWithUserId: String(row.shared_with_user_id),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function shareDocument(input: {
+  ownerId: string;
+  docId: string;
+  target: string;
+  title: string;
+  author: string | null;
+  wordCount: number;
+  sentenceCount: number;
+}): SharedWithTarget {
+  const owner = getUserRecordById(input.ownerId);
+  if (!owner) {
+    throw new UserAuthError("User not found.", 404, "USER_NOT_FOUND");
+  }
+  let sharedWithUserId: string;
+  let sharedUsername: string;
+  let sharedDisplay: string;
+  if (input.target === "*") {
+    sharedWithUserId = "*";
+    sharedUsername = "*";
+    sharedDisplay = "Everyone";
+  } else {
+    const targetUser = getUserRecordByUsername(input.target);
+    if (!targetUser) {
+      throw new UserAuthError("Shared user not found.", 404, "USER_NOT_FOUND");
+    }
+    if (targetUser.disabled) {
+      throw new UserAuthError("Shared user is disabled.", 403, "ACCOUNT_DISABLED");
+    }
+    if (targetUser.id === input.ownerId) {
+      throw new UserAuthError(
+        "Cannot share a document with yourself.",
+        400,
+        "CANNOT_SHARE_WITH_SELF",
+      );
+    }
+    sharedWithUserId = targetUser.id;
+    sharedUsername = targetUser.username;
+    sharedDisplay = targetUser.displayName;
+  }
+  const id = `shr_${randomUUID()}`;
+  const now = new Date().toISOString();
+  const db = getAuthDb();
+  db.prepare(
+    `INSERT INTO shared_documents (id, owner_id, doc_id, shared_with_user_id, title, author, word_count, sentence_count, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(owner_id, doc_id, shared_with_user_id) DO UPDATE SET
+       title = excluded.title, author = excluded.author,
+       word_count = excluded.word_count, sentence_count = excluded.sentence_count`,
+  ).run(
+    id,
+    input.ownerId,
+    input.docId,
+    sharedWithUserId,
+    input.title,
+    input.author,
+    Math.max(0, Math.floor(Number(input.wordCount)) || 0),
+    Math.max(0, Math.floor(Number(input.sentenceCount)) || 0),
+    now,
+  );
+  const row = db
+    .prepare(
+      "SELECT * FROM shared_documents WHERE owner_id = ? AND doc_id = ? AND shared_with_user_id = ?",
+    )
+    .get(input.ownerId, input.docId, sharedWithUserId) as SharedDocRow;
+  return toSharedTarget(row, sharedUsername, sharedDisplay);
+}
+
+export function unshareDocument(ownerId: string, shareId: string): boolean {
+  if (!hasAuthDbFile()) return false;
+  const res = getAuthDb()
+    .prepare("DELETE FROM shared_documents WHERE id = ? AND owner_id = ?")
+    .run(shareId, ownerId);
+  return res.changes > 0;
+}
+
+export function listDocumentShares(
+  ownerId: string,
+  docId: string,
+): SharedWithTarget[] {
+  if (!hasAuthDbFile()) return [];
+  const rows = getAuthDb()
+    .prepare(
+      `SELECT sd.*, u.username AS target_username, u.display_name AS target_display
+       FROM shared_documents sd LEFT JOIN users u ON u.id = sd.shared_with_user_id
+       WHERE sd.owner_id = ? AND sd.doc_id = ? ORDER BY sd.created_at ASC`,
+    )
+    .all(ownerId, docId) as (SharedDocRow & {
+    target_username?: unknown;
+    target_display?: unknown;
+  })[];
+  return rows.map((r) =>
+    r.shared_with_user_id === "*"
+      ? toSharedTarget(r, "*", "Everyone")
+      : toSharedTarget(
+          r,
+          r.target_username ? String(r.target_username) : String(r.shared_with_user_id),
+          r.target_display ? String(r.target_display) : String(r.shared_with_user_id),
+        ),
+  );
+}
+
+export function listSharedWithMe(userId: string): SharedDocumentSummary[] {
+  if (!hasAuthDbFile()) return [];
+  const rows = getAuthDb()
+    .prepare(
+      `SELECT sd.*, o.username AS owner_username, o.display_name AS owner_display
+       FROM shared_documents sd JOIN users o ON o.id = sd.owner_id
+       WHERE (sd.shared_with_user_id = '*' OR sd.shared_with_user_id = ?)
+         AND sd.owner_id != ?
+       ORDER BY sd.created_at DESC`,
+    )
+    .all(userId, userId) as (SharedDocRow & {
+    owner_username: unknown;
+    owner_display: unknown;
+  })[];
+  return rows.map((r) =>
+    toSharedSummary(r, String(r.owner_username), String(r.owner_display)),
+  );
+}
+
+export function getSharedDocumentRecord(
+  shareId: string,
+  viewerUserId: string,
+): SharedDocumentSummary | null {
+  if (!hasAuthDbFile()) return null;
+  const row = getAuthDb()
+    .prepare(
+      `SELECT sd.*, o.username AS owner_username, o.display_name AS owner_display
+       FROM shared_documents sd JOIN users o ON o.id = sd.owner_id
+       WHERE sd.id = ?
+         AND (sd.owner_id = ? OR sd.shared_with_user_id = '*' OR sd.shared_with_user_id = ?)`,
+    )
+    .get(shareId, viewerUserId, viewerUserId) as
+    | (SharedDocRow & { owner_username: unknown; owner_display: unknown })
+    | undefined;
+  if (!row) return null;
+  return toSharedSummary(row, String(row.owner_username), String(row.owner_display));
+}
+
+export function removeSharesForDoc(ownerId: string, docId: string): void {
+  if (!hasAuthDbFile()) return;
+  getAuthDb()
+    .prepare("DELETE FROM shared_documents WHERE owner_id = ? AND doc_id = ?")
+    .run(ownerId, docId);
+}
+
+// ---------------------------------------------------------------------------
+// Shared deduplicated audio cache toggle & refcount
+// ---------------------------------------------------------------------------
+
+export function isSharedAudioCacheEnabled(): boolean {
+  try {
+    return getServerMeta("shared_audio_cache") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setSharedAudioCacheEnabled(enabled: boolean): void {
+  setServerMeta("shared_audio_cache", enabled ? "1" : "0");
+}
+
+function assertValidAudioHash(hash: string): void {
+  if (!HASH_RE.test(hash)) {
+    throw new UserAuthError("Invalid audio hash.", 400, "INVALID_HASH");
+  }
+}
+
+export function addSharedAudioRef(hash: string, userId: string): void {
+  assertValidAudioHash(hash);
+  getAuthDb()
+    .prepare(
+      "INSERT OR IGNORE INTO shared_audio_refs (hash, user_id, created_at) VALUES (?, ?, ?)",
+    )
+    .run(hash, userId, new Date().toISOString());
+}
+
+export function removeSharedAudioRef(hash: string, userId: string): number {
+  if (!HASH_RE.test(hash) || !hasAuthDbFile()) return 0;
+  getAuthDb()
+    .prepare("DELETE FROM shared_audio_refs WHERE hash = ? AND user_id = ?")
+    .run(hash, userId);
+  return countSharedAudioRefs(hash);
+}
+
+export function removeAllUserSharedAudioRefs(userId: string): string[] {
+  if (!hasAuthDbFile()) return [];
+  const db = getAuthDb();
+  const rows = db
+    .prepare("SELECT hash FROM shared_audio_refs WHERE user_id = ?")
+    .all(userId) as { hash: unknown }[];
+  db.prepare("DELETE FROM shared_audio_refs WHERE user_id = ?").run(userId);
+  const orphaned: string[] = [];
+  for (const r of rows) {
+    const h = String(r.hash);
+    if (countSharedAudioRefs(h) === 0) orphaned.push(h);
+  }
+  return orphaned;
+}
+
+export function countSharedAudioRefs(hash: string): number {
+  if (!HASH_RE.test(hash) || !hasAuthDbFile()) return 0;
+  const row = getAuthDb()
+    .prepare("SELECT COUNT(*) AS c FROM shared_audio_refs WHERE hash = ?")
+    .get(hash) as { c?: number } | undefined;
+  return Number(row?.c ?? 0);
 }
 
 // ---------------------------------------------------------------------------

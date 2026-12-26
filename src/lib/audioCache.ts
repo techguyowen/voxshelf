@@ -1,12 +1,19 @@
-import { existsSync, readdirSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "fs";
 import path from "path";
-import { isMultiUserActive as isMultiUser } from "./users";
-import { currentPaths, ensureDirs } from "./paths";
+import {
+  addSharedAudioRef,
+  assertUserQuota,
+  countSharedAudioRefs,
+  isMultiUserActive as isMultiUser,
+  isSharedAudioCacheEnabled,
+  removeAllUserSharedAudioRefs,
+} from "./users";
+import { currentPaths, ensureDirs, getSharedAudioDir, sharedAudioFilePath } from "./paths";
 import { audioFilePath } from "./audio";
 import { dbAll, dbGet, dbRun } from "./db";
 import { estimateTtsCostUsd } from "./pricing";
 import type { CacheStats } from "./types";
-import { currentUserScope } from "./userContext";
+import { currentUserId, currentUserScope } from "./userContext";
 
 export interface CachedAudio {
   hash: string;
@@ -27,17 +34,25 @@ interface AudioCacheRow {
   use_count: number;
 }
 
+const HASH_RE = /^[0-9a-f]{8,128}$/i;
+
 export function getCachedAudio(hash: string): CachedAudio | null {
-  if (!/^[0-9a-f]{8,128}$/i.test(hash)) return null;
+  if (!HASH_RE.test(hash)) return null;
   const row = dbGet<AudioCacheRow>(
     "SELECT hash, voice, style_prompt, chars, bytes, duration_ms, use_count FROM audio_cache WHERE hash = ?",
     hash,
   );
-  const filePath = audioFilePath(hash);
-  if (!row || !existsSync(filePath)) {
-    if (row && !existsSync(filePath)) {
-      dbRun("DELETE FROM audio_cache WHERE hash = ?", hash);
-    }
+  if (!row) return null;
+  const localPath = audioFilePath(hash);
+  let filePath: string | null = null;
+  if (existsSync(localPath)) {
+    filePath = localPath;
+  } else if (isMultiUser() && isSharedAudioCacheEnabled()) {
+    const sharedPath = sharedAudioFilePath(path.basename(hash));
+    if (existsSync(sharedPath)) filePath = sharedPath;
+  }
+  if (!filePath) {
+    dbRun("DELETE FROM audio_cache WHERE hash = ?", hash);
     return null;
   }
   const ts = new Date().toISOString();
@@ -66,7 +81,61 @@ export function saveCachedAudio(entry: {
   durationMs: number;
 }): CachedAudio {
   ensureDirs(currentPaths());
+  const uid = currentUserId();
+  if (isMultiUser() && isSharedAudioCacheEnabled()) {
+    mkdirSync(getSharedAudioDir(), { recursive: true });
+    const sharedPath = sharedAudioFilePath(path.basename(entry.hash));
+    if (!existsSync(sharedPath)) {
+      assertUserQuota(uid, entry.wav.length);
+      writeFileSync(sharedPath, entry.wav);
+    }
+    addSharedAudioRef(entry.hash, uid);
+    const ts = new Date().toISOString();
+    dbRun(
+      `INSERT INTO audio_cache (hash, voice, style_prompt, text_preview, chars, file_path, bytes, duration_ms, created_at, last_used_at, use_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+     ON CONFLICT(hash) DO UPDATE SET voice = excluded.voice, style_prompt = excluded.style_prompt,
+       text_preview = excluded.text_preview, chars = excluded.chars, file_path = excluded.file_path,
+       bytes = excluded.bytes, duration_ms = excluded.duration_ms, last_used_at = excluded.last_used_at,
+       use_count = audio_cache.use_count + 1`,
+      entry.hash,
+      entry.voice,
+      entry.stylePrompt,
+      entry.textPreview.slice(0, 200),
+      entry.chars,
+      sharedPath,
+      entry.wav.length,
+      entry.durationMs,
+      ts,
+      ts,
+    );
+    const row = dbGet<AudioCacheRow>(
+      "SELECT hash, voice, style_prompt, chars, bytes, duration_ms, use_count FROM audio_cache WHERE hash = ?",
+      entry.hash,
+    );
+    return {
+      hash: entry.hash,
+      filePath: sharedPath,
+      bytes: entry.wav.length,
+      durationMs: entry.durationMs,
+      voice: entry.voice,
+      useCount: row?.use_count ?? 1,
+    };
+  }
   const filePath = audioFilePath(entry.hash);
+  if (isMultiUser()) {
+    if (!existsSync(filePath)) {
+      assertUserQuota(uid, entry.wav.length);
+    } else {
+      try {
+        const oldBytes = statSync(filePath).size;
+        const delta = Math.max(0, entry.wav.length - oldBytes);
+        if (delta > 0) assertUserQuota(uid, delta);
+      } catch {
+        assertUserQuota(uid, entry.wav.length);
+      }
+    }
+  }
   writeFileSync(filePath, entry.wav);
   const ts = new Date().toISOString();
   dbRun(
@@ -122,8 +191,6 @@ export function cacheStats(): CacheStats {
   }
   const chars = row?.chars ?? 0;
   const servedChars = row?.servedChars ?? 0;
-  // Every cached clip was synthesized once (cost); every repeat play skipped
-  // a billable API call (savings).
   const estimatedCostUsd = estimateTtsCostUsd(chars);
   const estimatedSavedUsd = estimateTtsCostUsd(Math.max(0, servedChars - chars));
   const exposeAudioDir = !isMultiUser() || currentUserScope()?.role === "admin";
@@ -141,6 +208,21 @@ export function cacheStats(): CacheStats {
 
 export function clearCache(): { removed: number; bytes: number } {
   const audioDir = currentPaths().audioDir;
+  if (isMultiUser()) {
+    try {
+      const orphaned = removeAllUserSharedAudioRefs(currentUserId());
+      for (const h of orphaned) {
+        if (countSharedAudioRefs(h) !== 0) continue;
+        try {
+          unlinkSync(sharedAudioFilePath(path.basename(h)));
+        } catch {
+          // Already gone.
+        }
+      }
+    } catch {
+      // Shared cleanup is best-effort; per-user rows still clear below.
+    }
+  }
   const rows = dbAll<{ hash: string; bytes: number }>(
     "SELECT hash, bytes FROM audio_cache",
   );
@@ -155,7 +237,6 @@ export function clearCache(): { removed: number; bytes: number } {
     removed += 1;
     bytes += r.bytes;
   }
-  // Remove orphan wav files with no db row.
   try {
     for (const f of readdirSync(audioDir)) {
       if (f.endsWith(".wav")) {

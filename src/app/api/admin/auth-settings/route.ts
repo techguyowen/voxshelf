@@ -4,8 +4,10 @@ import { apiError, toApiError } from "@/lib/http";
 import {
   getAllowServerGeminiKeyDefault,
   isRegistrationOpen,
+  isSharedAudioCacheEnabled,
   setAllowServerGeminiKeyDefault,
   setRegistrationOpen,
+  setSharedAudioCacheEnabled,
   UserAuthError,
 } from "@/lib/users";
 
@@ -25,6 +27,7 @@ export const PATCH = withAdmin(async (req: NextRequest) => {
     const body = (await req.json().catch(() => null)) as {
       registrationOpen?: unknown;
       allowServerGeminiKeyDefault?: unknown;
+      sharedAudioCache?: unknown;
     } | null;
     if (body?.registrationOpen !== undefined) {
       if (typeof body.registrationOpen !== "boolean") {
@@ -40,10 +43,19 @@ export const PATCH = withAdmin(async (req: NextRequest) => {
       }
       setAllowServerGeminiKeyDefault(body.allowServerGeminiKeyDefault);
     }
+    if (body?.sharedAudioCache !== undefined) {
+      if (typeof body.sharedAudioCache !== "boolean") {
+        return withNoStore(
+          apiError("sharedAudioCache must be a boolean.", 400),
+        );
+      }
+      setSharedAudioCacheEnabled(body.sharedAudioCache);
+    }
     return withNoStore(
       NextResponse.json({
         registrationOpen: isRegistrationOpen(),
         allowServerGeminiKeyDefault: getAllowServerGeminiKeyDefault(),
+        sharedAudioCache: isSharedAudioCacheEnabled(),
       }),
     );
   } catch (err) {

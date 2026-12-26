@@ -224,6 +224,7 @@ export interface PublicSettings {
   canEditLocalServers?: boolean;
   isAdmin?: boolean;
   multiUser?: boolean;
+  sharedAudioCache?: boolean;
 }
 
 export interface CacheStats {
@@ -493,13 +494,49 @@ export interface PublicUser {
   authSource: UserAuthSource;
   disabled: boolean;
   allowServerGeminiKey: boolean;
+  quotaBytes?: number | null;
   createdAt: string;
   lastLoginAt: string | null;
 }
 
 export interface AdminUserSummary extends PublicUser {
   docCount: number;
+  storageBytes?: number;
   storageRoot: "legacy" | "users";
+}
+
+export interface InviteSummary {
+  id: string;
+  codePrefix: string;
+  role: UserRole;
+  maxUses: number;
+  uses: number;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SharedDocumentSummary {
+  id: string;
+  docId: string;
+  ownerId: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  title: string;
+  author: string | null;
+  wordCount: number;
+  sentenceCount: number;
+  sharedWithUserId: string;
+  createdAt: string;
+}
+
+export interface SharedWithTarget {
+  id: string;
+  sharedWithUserId: string;
+  sharedWithUsername: string;
+  sharedWithDisplayName: string;
+  createdAt: string;
 }
 
 export interface ApiTokenSummary {

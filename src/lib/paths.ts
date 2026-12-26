@@ -103,6 +103,14 @@ export function ensureAuthDir(): void {
   mkdirSync(path.dirname(getAuthDbPath()), { recursive: true });
 }
 
+export function getSharedAudioDir(): string {
+  return path.join(getDataDir(), "shared-audio");
+}
+
+export function sharedAudioFilePath(hash: string): string {
+  return path.join(getSharedAudioDir(), `${path.basename(hash)}.wav`);
+}
+
 export function isPathInside(parentDir: string, candidatePath: string): boolean {
   const parent = path.resolve(parentDir);
   const candidate = path.resolve(candidatePath);

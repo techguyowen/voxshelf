@@ -33,6 +33,7 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/scripts/reset-password.mjs ./scripts/reset-password.mjs
 
 RUN mkdir -p /app/data && chown nextjs:nodejs /app/data
 

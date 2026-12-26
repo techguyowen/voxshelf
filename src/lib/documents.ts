@@ -16,6 +16,8 @@ import type {
 } from "./types";
 import { DEFAULT_VOICE, isValidVoice } from "./voices";
 import { getDefaultSpeed, getDefaultVoice } from "./settings";
+import { assertUserQuota, isMultiUserActive, removeSharesForDoc } from "./users";
+import { currentUserId } from "./userContext";
 
 export interface DocumentMetadata extends AudioNoteMetadata {
   dialogueActing?: DialogueAnalysisResult | null;
@@ -207,6 +209,9 @@ export interface CreateDocumentInput {
 }
 
 export function createDocument(input: CreateDocumentInput): DocumentSummary {
+  if (isMultiUserActive()) {
+    assertUserQuota(currentUserId(), Buffer.byteLength(input.text, "utf8"));
+  }
   // Split the raw text so newline-based paragraph detection works;
   // splitSentences normalizes whitespace internally for offsets.
   const sentences = splitSentences(input.text);
@@ -512,7 +517,16 @@ export function updateDocumentMetadata(
 
 export function deleteDocument(id: string): boolean {
   const r = dbRun("DELETE FROM documents WHERE id = ?", id);
-  if (r.changes > 0) recordTombstone("documents", id);
+  if (r.changes > 0) {
+    recordTombstone("documents", id);
+    if (isMultiUserActive()) {
+      try {
+        removeSharesForDoc(currentUserId(), id);
+      } catch {
+        // Share cleanup is best-effort.
+      }
+    }
+  }
   return r.changes > 0;
 }
 

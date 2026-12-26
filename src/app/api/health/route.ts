@@ -4,7 +4,7 @@ import { isMultiUser } from "@/lib/auth";
 import { dbEngine, getDb } from "@/lib/db";
 import { discoverLocalAiServers } from "@/lib/localAi";
 import { detectLocalTtsCapabilities } from "@/lib/localTts";
-import { getAuthDb } from "@/lib/users";
+import { getAuthDb, getAuthDbEngine } from "@/lib/users";
 import { APP_VERSION } from "@/lib/version";
 
 export const runtime = "nodejs";
@@ -37,7 +37,7 @@ export async function GET() {
       ok: true,
       status: "ok",
       version: APP_VERSION,
-      engine: dbEngine(),
+      engine: isMultiUser() ? getAuthDbEngine() : dbEngine(),
       time: new Date().toISOString(),
       capabilities: {
         localTts: Boolean(ttsCaps?.available),

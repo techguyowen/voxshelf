@@ -24,12 +24,14 @@ export const PATCH = withAdmin<{ params: Promise<{ id: string }> }>(
         role?: unknown;
         disabled?: unknown;
         allowServerGeminiKey?: unknown;
+        quotaBytes?: unknown;
       } | null;
       const patch: {
         displayName?: string;
         role?: UserRole;
         disabled?: boolean;
         allowServerGeminiKey?: boolean;
+        quotaBytes?: number | null;
       } = {};
       if (body?.displayName !== undefined) {
         if (typeof body.displayName !== "string" || !body.displayName.trim()) {
@@ -54,6 +56,12 @@ export const PATCH = withAdmin<{ params: Promise<{ id: string }> }>(
           return withNoStore(apiError("allowServerGeminiKey must be a boolean.", 400));
         }
         patch.allowServerGeminiKey = body.allowServerGeminiKey;
+      }
+      if (body?.quotaBytes !== undefined) {
+        if (body.quotaBytes !== null && typeof body.quotaBytes !== "number") {
+          return withNoStore(apiError("quotaBytes must be null or a non-negative integer.", 400));
+        }
+        patch.quotaBytes = body.quotaBytes as number | null;
       }
       const updated = await updateUser(id, patch);
       return withNoStore(NextResponse.json({ user: updated }));

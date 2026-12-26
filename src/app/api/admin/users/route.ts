@@ -5,6 +5,7 @@ import {
   createUser,
   getAllowServerGeminiKeyDefault,
   isRegistrationOpen,
+  isSharedAudioCacheEnabled,
   listAdminUsers,
   UserAuthError,
 } from "@/lib/users";
@@ -26,6 +27,7 @@ export const GET = withAdmin(async (req: NextRequest) => {
         users: listAdminUsers(),
         registrationOpen: isRegistrationOpen(),
         allowServerGeminiKeyDefault: getAllowServerGeminiKeyDefault(),
+        sharedAudioCache: isSharedAudioCacheEnabled(),
         serverKeyConfigured: Boolean((process.env.GEMINI_API_KEY || "").trim()),
       }),
     );
@@ -48,6 +50,7 @@ export const POST = withAdmin(async (req: NextRequest) => {
       password?: unknown;
       role?: unknown;
       allowServerGeminiKey?: unknown;
+      quotaBytes?: unknown;
     } | null;
     const username = typeof body?.username === "string" ? body.username : "";
     const password = typeof body?.password === "string" ? body.password : "";
@@ -75,12 +78,20 @@ export const POST = withAdmin(async (req: NextRequest) => {
       }
       displayName = body.displayName;
     }
+    let quotaBytes: number | null | undefined;
+    if (body?.quotaBytes !== undefined) {
+      if (body.quotaBytes !== null && typeof body.quotaBytes !== "number") {
+        return withNoStore(apiError("quotaBytes must be null or a non-negative integer.", 400));
+      }
+      quotaBytes = body.quotaBytes as number | null;
+    }
     const user = await createUser({
       username,
       displayName,
       password,
       role,
       allowServerGeminiKey,
+      quotaBytes,
     });
     return withNoStore(NextResponse.json({ user }, { status: 201 }));
   } catch (err) {

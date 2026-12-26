@@ -114,53 +114,20 @@ async function sentenceWav(
   return readFileSync(cached ? cached.filePath : audioFilePath(result.hash));
 }
 
-export async function exportAudiobook(
-  doc: DocumentDetail,
-  opts: { voice: string; style: string; format: AudiobookExportFormat },
-): Promise<AudiobookResult> {
-  const { voice, style } = opts;
-  let format = opts.format;
-  const chapters = detectChapters(doc.sentences);
-  const dialogue = doc.dialogueActing;
-  const dialogueOn = dialogue ? dialogue.enabled !== false : false;
-  const voiceFor = (idx: number): string =>
-    (dialogueOn && dialogue?.tags.find((t) => t.sentenceIdx === idx)?.voice) ||
-    voice;
-
-  const wavs: Buffer[] = [];
-  const durations: number[] = [];
-  for (const s of doc.sentences) {
-    const wav = await sentenceWav(
-      doc,
-      s.idx,
-      s.text,
-      s.audioHash,
-      voice,
-      style,
-      voiceFor(s.idx),
-    );
-    wavs.push(wav);
-    durations.push(wavDurationMs(wav));
-  }
-
-  let cursor = 0;
-  const timed: ChapterTiming[] = chapters.map((c) => {
-    let end = cursor;
-    for (let i = c.sentenceIdx; i < c.sentenceEnd; i++) {
-      end += durations[i] ?? 0;
-    }
-    const t = { ...c, startMs: cursor, endMs: end };
-    cursor = end;
-    return t;
-  });
-
-  const fullWav = concatWavs(wavs);
-  const base = safeName(doc.title);
-
+async function packageAudiobook(input: {
+  fullWav: Buffer;
+  header: Pick<DocumentDetail, "title" | "author">;
+  timed: ChapterTiming[];
+  chapterParts: Buffer[][];
+  base: string;
+  format: AudiobookExportFormat;
+}): Promise<AudiobookResult> {
+  let format = input.format;
+  const { fullWav, header, timed, chapterParts, base } = input;
+  const docLike = header as DocumentDetail;
   if (format === "wav") {
     return { buffer: fullWav, mime: "audio/wav", ext: "wav", fellBackToZip: false };
   }
-
   let fellBackToZip = false;
   if (format === "m4b") {
     if (ffmpegAvailable()) {
@@ -170,7 +137,7 @@ export async function exportAudiobook(
       const outM4b = join(tmpdir(), `vs-audiobook-${stamp}.m4b`);
       try {
         writeFileSync(inWav, fullWav);
-        writeFileSync(meta, buildFfmetadata(doc, timed));
+        writeFileSync(meta, buildFfmetadata(docLike, timed));
         const r = spawnSync(
           "ffmpeg",
           [
@@ -211,11 +178,10 @@ export async function exportAudiobook(
     fellBackToZip = true;
     format = "chapter-zip";
   }
-
   const zip = new JSZip();
   zip.file(`${base}.wav`, fullWav);
-  zip.file(`${base}.cue`, buildCueSheet(doc, `${base}.wav`, timed));
-  zip.file("ffmetadata.txt", buildFfmetadata(doc, timed));
+  zip.file(`${base}.cue`, buildCueSheet(docLike, `${base}.wav`, timed));
+  zip.file("ffmetadata.txt", buildFfmetadata(docLike, timed));
   zip.file(
     "chapters.json",
     JSON.stringify(
@@ -233,11 +199,122 @@ export async function exportAudiobook(
     ),
   );
   timed.forEach((c, i) => {
-    const parts = wavs.slice(c.sentenceIdx, c.sentenceEnd);
+    const parts = chapterParts[i] ?? [];
     if (parts.length === 0) return;
     const num = String(i + 1).padStart(2, "0");
     zip.file(`chapters/${num} - ${safeName(c.title)}.wav`, concatWavs(parts));
   });
   const buffer = Buffer.from(await zip.generateAsync({ type: "uint8array" }));
   return { buffer, mime: "application/zip", ext: "zip", fellBackToZip };
+}
+
+export async function exportAudiobook(
+  doc: DocumentDetail,
+  opts: { voice: string; style: string; format: AudiobookExportFormat },
+): Promise<AudiobookResult> {
+  const { voice, style } = opts;
+  const format = opts.format;
+  const chapters = detectChapters(doc.sentences);
+  const dialogue = doc.dialogueActing;
+  const dialogueOn = dialogue ? dialogue.enabled !== false : false;
+  const voiceFor = (idx: number): string =>
+    (dialogueOn && dialogue?.tags.find((t) => t.sentenceIdx === idx)?.voice) ||
+    voice;
+
+  const wavs: Buffer[] = [];
+  const durations: number[] = [];
+  for (const s of doc.sentences) {
+    const wav = await sentenceWav(
+      doc,
+      s.idx,
+      s.text,
+      s.audioHash,
+      voice,
+      style,
+      voiceFor(s.idx),
+    );
+    wavs.push(wav);
+    durations.push(wavDurationMs(wav));
+  }
+
+  let cursor = 0;
+  const timed: ChapterTiming[] = chapters.map((c) => {
+    let end = cursor;
+    for (let i = c.sentenceIdx; i < c.sentenceEnd; i++) {
+      end += durations[i] ?? 0;
+    }
+    const t = { ...c, startMs: cursor, endMs: end };
+    cursor = end;
+    return t;
+  });
+
+  const fullWav = concatWavs(wavs);
+  const chapterParts = timed.map((c) => wavs.slice(c.sentenceIdx, c.sentenceEnd));
+  return packageAudiobook({
+    fullWav,
+    header: doc,
+    timed,
+    chapterParts,
+    base: safeName(doc.title),
+    format,
+  });
+}
+
+export async function exportCombinedAudiobook(
+  docs: DocumentDetail[],
+  opts: { title: string; author?: string | null; voice: string; style: string; format: AudiobookExportFormat },
+): Promise<AudiobookResult> {
+  if (!Array.isArray(docs) || docs.length === 0) {
+    throw new Error("No documents to export.");
+  }
+  const { voice, style } = opts;
+  const wavs: Buffer[] = [];
+  const durations: number[] = [];
+  const timed: ChapterTiming[] = [];
+  const chapterParts: Buffer[][] = [];
+  let cursor = 0;
+  let chapterIndex = 0;
+  for (const doc of docs) {
+    const dialogue = doc.dialogueActing;
+    const dialogueOn = dialogue ? dialogue.enabled !== false : false;
+    const voiceFor = (idx: number): string =>
+      (dialogueOn && dialogue?.tags.find((t) => t.sentenceIdx === idx)?.voice) ||
+      voice;
+    const docStart = wavs.length;
+    for (const s of doc.sentences) {
+      const wav = await sentenceWav(
+        doc,
+        s.idx,
+        s.text,
+        s.audioHash,
+        voice,
+        style,
+        voiceFor(s.idx),
+      );
+      wavs.push(wav);
+      durations.push(wavDurationMs(wav));
+    }
+    const chapters = detectChapters(doc.sentences);
+    const singleTitle = doc.title;
+    for (const c of chapters) {
+      const title = chapters.length === 1 ? singleTitle : `${singleTitle} — ${c.title}`;
+      const globalStart = docStart + c.sentenceIdx;
+      const wavSlice = wavs.slice(globalStart, docStart + c.sentenceEnd);
+      let end = cursor;
+      for (const w of wavSlice) end += wavDurationMs(w);
+      timed.push({ ...c, index: chapterIndex, title, startMs: cursor, endMs: end });
+      chapterParts.push(wavSlice);
+      chapterIndex += 1;
+      cursor = end;
+    }
+  }
+  const fullWav = concatWavs(wavs);
+  return packageAudiobook({
+    fullWav,
+    header: { title: opts.title, author: opts.author ?? "VoxShelf" } as DocumentDetail,
+    timed,
+    chapterParts,
+    base: safeName(opts.title),
+    format: opts.format,
+  });
 }

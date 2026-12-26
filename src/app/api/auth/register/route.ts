@@ -9,11 +9,16 @@ import {
 } from "@/lib/auth";
 import { apiError, toApiError } from "@/lib/http";
 import {
+  consumeInviteCode,
   createSession,
   createUser,
+  getUserRecordByUsername,
   isRegistrationOpen,
   UserAuthError,
+  validatePassword,
+  validateUsername,
 } from "@/lib/users";
+import type { UserRole } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,6 +36,7 @@ export async function POST(req: NextRequest) {
       username?: unknown;
       displayName?: unknown;
       password?: unknown;
+      inviteCode?: unknown;
     } | null;
     const ip = getClientIp(req);
     const rateKey =
@@ -47,7 +53,7 @@ export async function POST(req: NextRequest) {
         ),
       );
     }
-    if (!isMultiUser() || !isRegistrationOpen() || isProxyOnly()) {
+    if (!isMultiUser() || isProxyOnly()) {
       return withNoStore(apiError("Registration is not available.", 403));
     }
     const username = typeof body?.username === "string" ? body.username : "";
@@ -57,11 +63,31 @@ export async function POST(req: NextRequest) {
     if (!username.trim() || !password) {
       return withNoStore(apiError("Username and password are required.", 400));
     }
+    let role: UserRole = "user";
+    const rawInvite = body?.inviteCode;
+    if (typeof rawInvite === "string" && rawInvite.trim()) {
+      // Validate credentials BEFORE consuming the invite so a typo in
+      // username/password doesn't burn a single-use invite code.
+      validateUsername(username);
+      validatePassword(password);
+      if (getUserRecordByUsername(username)) {
+        return withNoStore(apiError("Username is already taken.", 409));
+      }
+      const consumed = consumeInviteCode(rawInvite.trim());
+      role = consumed.role;
+    } else if (!isRegistrationOpen()) {
+      return withNoStore(
+        apiError(
+          "Self-registration is disabled. Provide an invite code or ask an administrator for an account.",
+          403,
+        ),
+      );
+    }
     const user = await createUser({
       username,
       displayName,
       password,
-      role: "user",
+      role,
       authSource: "local",
     });
     const { rawToken } = createSession(user.id, req.headers.get("user-agent"));

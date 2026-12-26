@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+// Standalone password reset CLI — no TS transpilation or Next.js build needed.
+// Usage:
+//   node scripts/reset-password.mjs --list
+//   node scripts/reset-password.mjs <username> [new-password]
+//   VOXSHELF_NEW_PASSWORD=... node scripts/reset-password.mjs <username>
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { randomBytes, scryptSync } from "node:crypto";
+import { createRequire } from "node:module";
+
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
+const AUTH_DB_PATH =
+  process.env.AUTH_DB_PATH || path.join(DATA_DIR, "auth.db");
+
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_MAXMEM = 32 * 1024 * 1024;
+
+function usage() {
+  console.log(`Usage:
+  node scripts/reset-password.mjs --list
+  node scripts/reset-password.mjs <username> [new-password]
+
+Options:
+  --list            List users (username, role, auth_source, disabled, last_login_at)
+  -h, --help        Show this help
+
+Env:
+  DATA_DIR, AUTH_DB_PATH, VOXSHELF_NEW_PASSWORD
+  Works in Docker: docker exec voxshelf node scripts/reset-password.mjs <username>`);
+}
+
+function fail(msg) {
+  console.error(`Error: ${msg}`);
+  process.exit(1);
+}
+
+function openAuthDb(filePath) {
+  const req = createRequire(path.join(process.cwd(), "package.json"));
+  try {
+    const Database = req("better-sqlite3");
+    const db = new Database(filePath);
+    return {
+      close: () => db.close(),
+      prepare: (sql) => {
+        const st = db.prepare(sql);
+        return {
+          get: (...p) => st.get(...p),
+          all: (...p) => st.all(...p),
+          run: (...p) => {
+            const r = st.run(...p);
+            return { changes: Number(r.changes ?? 0) };
+          },
+        };
+      },
+    };
+  } catch {
+    // Fall through to node:sqlite.
+  }
+  try {
+    const mod = req("node:sqlite");
+    const { DatabaseSync } = mod;
+    if (!DatabaseSync) throw new Error("no DatabaseSync");
+    const db = new DatabaseSync(filePath);
+    return {
+      close: () => db.close(),
+      prepare: (sql) => {
+        const st = db.prepare(sql);
+        return {
+          get: (...p) => st.get(...p) ?? undefined,
+          all: (...p) => st.all(...p),
+          run: (...p) => {
+            const r = st.run(...p);
+            return { changes: Number(r.changes ?? 0) };
+          },
+        };
+      },
+    };
+  } catch (err) {
+    fail(
+      "No SQLite driver available (better-sqlite3 and node:sqlite both failed to load).",
+    );
+  }
+}
+
+function hashPassword(password) {
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    fail("Password must be between 8 and 128 characters.");
+  }
+  const salt = randomBytes(16);
+  const derived = scryptSync(password, salt, SCRYPT_KEYLEN, {
+    N: SCRYPT_N,
+    r: SCRYPT_R,
+    p: SCRYPT_P,
+    maxmem: SCRYPT_MAXMEM,
+  });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("base64url")}$${derived.toString("base64url")}`;
+}
+
+const args = process.argv.slice(2);
+if (args.includes("-h") || args.includes("--help") || args.includes("help")) {
+  usage();
+  process.exit(0);
+}
+
+if (!existsSync(AUTH_DB_PATH)) {
+  fail(`auth.db not found at ${AUTH_DB_PATH} (multi-user not initialized?).`);
+}
+
+const db = openAuthDb(AUTH_DB_PATH);
+try {
+  if (args.includes("--list")) {
+    let rows;
+    try {
+      rows = db.prepare(
+        "SELECT username, role, auth_source, is_disabled, last_login_at FROM users ORDER BY username ASC",
+      ).all();
+    } catch (err) {
+      fail(`Failed to list users: ${err?.message || err}`);
+    }
+    const head = ["username", "role", "auth_source", "disabled", "last_login_at"];
+    const widths = head.map((h) => h.length);
+    for (const r of rows) {
+      widths[0] = Math.max(widths[0], String(r.username ?? "").length);
+      widths[1] = Math.max(widths[1], String(r.role ?? "").length);
+      widths[2] = Math.max(widths[2], String(r.auth_source ?? "").length);
+      widths[3] = Math.max(widths[3], String(r.is_disabled ? "yes" : "no").length);
+      widths[4] = Math.max(widths[4], String(r.last_login_at ?? "-").length);
+    }
+    const pad = (s, i) => String(s).padEnd(widths[i]);
+    console.log(head.map((h, i) => pad(h, i)).join("  "));
+    for (const r of rows) {
+      console.log(
+        [
+          pad(r.username ?? "", 0),
+          pad(r.role ?? "", 1),
+          pad(r.auth_source ?? "", 2),
+          pad(r.is_disabled ? "yes" : "no", 3),
+          pad(r.last_login_at ?? "-", 4),
+        ].join("  "),
+      );
+    }
+    process.exit(0);
+  }
+
+  const [rawUsername, rawPassword] = args;
+  if (!rawUsername || rawUsername.startsWith("-")) {
+    usage();
+    process.exit(1);
+  }
+  const username = rawUsername.trim().toLowerCase();
+  if (!username) fail("Username is required.");
+
+  let newPassword = rawPassword;
+  let autoGenerated = false;
+  if (!newPassword) {
+    newPassword = (process.env.VOXSHELF_NEW_PASSWORD || "").trim() || "";
+    if (!newPassword) {
+      newPassword = randomBytes(12).toString("base64url");
+      autoGenerated = true;
+    }
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    fail("Password must be between 8 and 128 characters.");
+  }
+
+  const user = db
+    .prepare("SELECT * FROM users WHERE username = ? COLLATE NOCASE")
+    .get(username);
+  if (!user) fail(`Unknown user: ${username}`);
+
+  const passwordHash = hashPassword(newPassword);
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE users SET password_hash = ?, auth_source = 'local', is_disabled = 0, updated_at = ? WHERE id = ?",
+  ).run(passwordHash, now, user.id);
+  db.prepare("DELETE FROM user_sessions WHERE user_id = ?").run(user.id);
+
+  console.log(`Password reset for "${user.username}" (all sessions revoked).`);
+  if (autoGenerated) {
+    console.log(`New password: ${newPassword}`);
+  }
+} finally {
+  try {
+    db.close();
+  } catch {
+    // Ignore close errors.
+  }
+}
