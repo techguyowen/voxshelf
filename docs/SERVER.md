@@ -117,10 +117,35 @@ Each user gets an isolated SQLite database and media directory under
 pronunciation rules, settings, and the audio cache never leak across users.
 
 Admins manage accounts under **Settings → Users**: create/disable/delete
-users, reset passwords, toggle self-registration (`ALLOW_SIGNUP`), and toggle
-default and per-user access to the server `GEMINI_API_KEY`
-(`ALLOW_SHARED_GEMINI_KEY`). Users create personal sync tokens (`vxs_…`) for
-Desktop/Mobile sync under **Settings → Account**.
+users, reset passwords, set per-user storage quotas, manage invite codes
+(`vxi_…` for invite-only sign-up when open registration is off), toggle
+self-registration (`ALLOW_SIGNUP`), toggle default and per-user access to the
+server `GEMINI_API_KEY` (`ALLOW_SHARED_GEMINI_KEY`), and optionally enable a
+shared deduplicated TTS audio cache (`shared-audio/`, gated strictly per user
+by each user's own `audio_cache` table).
+
+Users can share documents read-only with specific users or everyone on the
+server (`Share` menu on each library card); recipients see them under
+**Shared with me** to preview or copy into their own library. Users create
+personal sync tokens (`vxs_…`) for Desktop/Mobile sync under
+**Settings → Account**.
+
+### CLI Password Reset & Recovery
+
+If an admin forgets their password, reset it directly against `DATA_DIR/auth.db`
+(revokes all active sessions and re-enables the account):
+
+```bash
+# Docker
+docker exec voxshelf node scripts/reset-password.mjs --list
+docker exec voxshelf node scripts/reset-password.mjs <username>
+
+# Local
+DATA_DIR=./data node scripts/reset-password.mjs <username> [new-password]
+```
+
+If `[new-password]` is omitted, the script reads `VOXSHELF_NEW_PASSWORD` or
+generates and prints a random 16-character password.
 
 Optional reverse-proxy SSO: `TRUSTED_AUTH_HEADER` (plus
 `TRUSTED_AUTH_NAME_HEADER`, `TRUSTED_AUTH_GROUPS_HEADER`,
