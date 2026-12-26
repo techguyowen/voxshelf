@@ -2413,7 +2413,7 @@ export function ImportModal({
       )}
 
       <div
-        className="no-scrollbar mb-3 flex gap-1 overflow-x-auto rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800"
+        className="mb-3 flex flex-wrap gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800"
         role="tablist"
         aria-label="Import sources"
       >

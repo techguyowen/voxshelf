@@ -109,7 +109,12 @@ export function BatchAudiobookModal({
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [dragActive, setDragActive] = useState(false);
+  const [outputMode, setOutputMode] = useState<"separate" | "combine">("separate");
+  const [combinedTitle, setCombinedTitle] = useState("");
+  const [combined, setCombined] = useState<{ url: string; filename: string } | null>(null);
+  const [combineError, setCombineError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const combinedRef = useRef<{ url: string; filename: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jobsRef = useRef<BatchBookJob[]>([]);
 
@@ -135,6 +140,13 @@ export function BatchAudiobookModal({
           } catch {
             // ignore
           }
+        }
+      }
+      if (combinedRef.current) {
+        try {
+          URL.revokeObjectURL(combinedRef.current.url);
+        } catch {
+          // ignore
         }
       }
     };
@@ -261,7 +273,18 @@ export function BatchAudiobookModal({
       abortRef.current = ctrl;
       setConfirmClose(false);
       setRunning(true);
+      setCombineError(null);
+      if (combinedRef.current) {
+        try {
+          URL.revokeObjectURL(combinedRef.current.url);
+        } catch {
+          // ignore
+        }
+        combinedRef.current = null;
+      }
+      setCombined(null);
       try {
+        const combinedDocIds: string[] = [];
         for (const id of queue) {
           if (ctrl.signal.aborted) break;
           const latest = jobsRef.current.find((j) => j.id === id);
@@ -326,6 +349,11 @@ export function BatchAudiobookModal({
               updateJob(id, { stage: "cancelled", finishedAt: Date.now() });
               break;
             }
+            if (outputMode === "combine") {
+              if (docId) combinedDocIds.push(docId);
+              updateJob(id, { stage: "done", finishedAt: Date.now() });
+              continue;
+            }
             updateJob(id, { stage: "packaging" });
             const url = api.getAudiobookExportUrl(docId, {
               format,
@@ -368,12 +396,56 @@ export function BatchAudiobookModal({
             });
           }
         }
+        if (outputMode === "combine" && !ctrl.signal.aborted) {
+          if (combinedDocIds.length === 0) {
+            setCombineError("No books finished — nothing to combine.");
+          } else {
+            try {
+              const title =
+                combinedTitle.trim() ||
+                `Combined Audiobook (${combinedDocIds.length} books)`;
+              const result = await api.combineAudiobooks({
+                docIds: combinedDocIds,
+                title,
+                voice,
+                style: stylePrompt.trim() || undefined,
+                format,
+              });
+              const objectUrl = URL.createObjectURL(result.blob);
+              const entry = { url: objectUrl, filename: result.filename };
+              combinedRef.current = entry;
+              setCombined(entry);
+              if (autoDownload) {
+                const a = document.createElement("a");
+                a.href = objectUrl;
+                a.download = result.filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+              }
+            } catch (e) {
+              setCombineError(
+                e instanceof Error ? e.message : "Combine failed.",
+              );
+            }
+          }
+        }
       } finally {
         abortRef.current = null;
         setRunning(false);
       }
     },
-    [running, voice, format, stylePrompt, autoDownload, updateJob, onCreatedDocs],
+    [
+      running,
+      voice,
+      format,
+      stylePrompt,
+      autoDownload,
+      outputMode,
+      combinedTitle,
+      updateJob,
+      onCreatedDocs,
+    ],
   );
 
   const startBatch = useCallback(() => {
@@ -424,6 +496,12 @@ export function BatchAudiobookModal({
 
   const doneCount = jobs.filter((j) => j.stage === "done").length;
   const overallPct = jobs.length > 0 ? Math.round((doneCount / jobs.length) * 100) : 0;
+  const defaultCombinedTitle =
+    jobs.length === 0
+      ? "Combined Audiobook"
+      : jobs.length === 1
+        ? jobs[0].title
+        : `Combined Audiobook (${jobs.length} books)`;
 
   const voiceListed =
     voices.some((v) => v.name === voice) ||
@@ -547,6 +625,54 @@ export function BatchAudiobookModal({
                 </span>
               )}
             </p>
+          )}
+        </div>
+
+        <div>
+          <p className="mb-1 text-sm font-semibold">Output mode</p>
+          <div
+            role="group"
+            aria-label="Output mode"
+            className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800"
+          >
+            <button
+              type="button"
+              onClick={() => setOutputMode("separate")}
+              aria-pressed={outputMode === "separate"}
+              disabled={running}
+              className={`min-h-[44px] rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-50 ${
+                outputMode === "separate"
+                  ? "bg-white text-zinc-900 shadow dark:bg-zinc-900 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              Separate file per book
+            </button>
+            <button
+              type="button"
+              onClick={() => setOutputMode("combine")}
+              aria-pressed={outputMode === "combine"}
+              disabled={running}
+              className={`min-h-[44px] rounded-lg px-3 py-2 text-sm font-semibold disabled:opacity-50 ${
+                outputMode === "combine"
+                  ? "bg-white text-zinc-900 shadow dark:bg-zinc-900 dark:text-zinc-100"
+                  : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              Combine into one audiobook
+            </button>
+          </div>
+          {outputMode === "combine" && (
+            <label className="mt-2 block text-sm">
+              <span className="mb-1 block font-semibold">Combined title</span>
+              <input
+                value={combinedTitle}
+                onChange={(e) => setCombinedTitle(e.target.value)}
+                disabled={running}
+                placeholder={defaultCombinedTitle}
+                className="h-11 w-full rounded-lg border border-zinc-300 px-3 text-base sm:text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              />
+            </label>
           )}
         </div>
 
@@ -808,7 +934,13 @@ export function BatchAudiobookModal({
                   <button
                     type="button"
                     onClick={startBatch}
-                    className="min-h-[44px] rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                    disabled={outputMode === "combine" && jobs.length < 2}
+                    title={
+                      outputMode === "combine" && jobs.length < 2
+                        ? "Add at least 2 books to combine"
+                        : undefined
+                    }
+                    className="min-h-[44px] rounded-lg bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
                   >
                     {doneCount > 0 ? "Resume Batch" : "Start Batch"}
                   </button>
@@ -836,6 +968,23 @@ export function BatchAudiobookModal({
                 </button>
               )}
             </div>
+            {outputMode === "combine" && jobs.length < 2 && !running && (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                Add at least 2 books to combine into one audiobook.
+              </p>
+            )}
+            {combineError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{combineError}</p>
+            )}
+            {combined && (
+              <button
+                type="button"
+                onClick={() => triggerDownload(combined.url, combined.filename)}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+              >
+                <Download size={16} /> Download Combined Audiobook
+              </button>
+            )}
           </div>
         )}
       </div>

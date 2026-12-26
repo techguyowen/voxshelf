@@ -310,6 +310,7 @@ function SignInUpForms({
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inviteCode, setInviteCode] = useState("");
   const toast = useToast();
   const signup = mode === "signup";
 
@@ -339,6 +340,10 @@ function SignInUpForms({
         setError("Passwords do not match.");
         return;
       }
+      if (!registrationOpen && !inviteCode.trim()) {
+        setError("An invite code is required to create an account.");
+        return;
+      }
     }
     setBusy(true);
     setError(null);
@@ -348,6 +353,7 @@ function SignInUpForms({
           username: name,
           displayName: displayName.trim() || undefined,
           password,
+          inviteCode: inviteCode.trim() || undefined,
         });
         broadcastAuthChange(res.user.id);
         toast.success(`Welcome, @${res.user.username}.`);
@@ -426,6 +432,26 @@ function SignInUpForms({
           </div>
           {signup && (
             <div>
+              <label htmlFor="auth-invite" className={labelCls}>
+                Invite code{" "}
+                <span className="font-normal">
+                  {registrationOpen ? "(optional)" : "(required)"}
+                </span>
+              </label>
+              <input
+                id="auth-invite"
+                type="text"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                placeholder="vxi_..."
+                autoComplete="off"
+                spellCheck={false}
+                className={inputCls}
+              />
+            </div>
+          )}
+          {signup && (
+            <div>
               <label htmlFor="auth-confirm" className={labelCls}>Confirm password</label>
               <input
                 id="auth-confirm"
@@ -447,33 +473,42 @@ function SignInUpForms({
           {busy && <Loader2 size={15} className="animate-spin" />}
           {signup ? "Sign up" : "Sign in"}
         </button>
-        {registrationOpen && (
-          <p className="mt-3 text-center text-sm text-zinc-500 dark:text-zinc-400">
-            {signup ? (
-              <>
-                Have an account?{" "}
-                <button
-                  type="button"
-                  onClick={() => switchMode("signin")}
-                  className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-                >
-                  Sign in
-                </button>
-              </>
-            ) : (
-              <>
-                Need an account?{" "}
-                <button
-                  type="button"
-                  onClick={() => switchMode("signup")}
-                  className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-                >
-                  Sign up
-                </button>
-              </>
-            )}
-          </p>
-        )}
+        <p className="mt-3 text-center text-sm text-zinc-500 dark:text-zinc-400">
+          {signup ? (
+            <>
+              Have an account?{" "}
+              <button
+                type="button"
+                onClick={() => switchMode("signin")}
+                className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+              >
+                Sign in
+              </button>
+            </>
+          ) : registrationOpen ? (
+            <>
+              Don&apos;t have an account?{" "}
+              <button
+                type="button"
+                onClick={() => switchMode("signup")}
+                className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+              >
+                Create one
+              </button>
+            </>
+          ) : (
+            <>
+              Have an invite code?{" "}
+              <button
+                type="button"
+                onClick={() => switchMode("signup")}
+                className="font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+              >
+                Create account
+              </button>
+            </>
+          )}
+        </p>
       </form>
     </div>
   );

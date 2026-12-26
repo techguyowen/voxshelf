@@ -30,6 +30,7 @@ import type {
   ApiTokenSummary,
   AuthStatus,
   CacheStats,
+  InviteSummary,
   ModelInfo,
   ModelsResponse,
   PublicSettings,
@@ -1192,7 +1193,25 @@ function UserCard({
   const [resetPw, setResetPw] = useState("");
   const [showDelete, setShowDelete] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [quotaMb, setQuotaMb] = useState(
+    u.quotaBytes ? String(Math.round(u.quotaBytes / 1024 / 1024)) : "",
+  );
   const initial = ((u.displayName || u.username || "?")[0] ?? "?").toUpperCase();
+
+  async function saveQuota() {
+    const trimmed = quotaMb.trim();
+    const mb = trimmed === "" ? NaN : Number(trimmed);
+    if (trimmed !== "" && !(mb >= 0)) {
+      toast.error("Quota must be a number of MB (blank = unlimited).");
+      return;
+    }
+    await mutate("Quota saved.", () =>
+      api.adminUpdateUser(u.id, {
+        quotaBytes:
+          trimmed === "" || mb === 0 ? null : Math.round(mb * 1024 * 1024),
+      }),
+    );
+  }
 
   async function mutate(label: string, fn: () => Promise<unknown>) {
     setBusy(true);
@@ -1262,8 +1281,10 @@ function UserCard({
             {u.displayName || u.username}
           </p>
           <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-            @{u.username} · {u.docCount} doc{u.docCount === 1 ? "" : "s"} ·
-            last login {formatDateTime(u.lastLoginAt)}
+            @{u.username} · {u.docCount} doc{u.docCount === 1 ? "" : "s"} ·{" "}
+            {formatBytes(u.storageBytes ?? 0)}
+            {u.quotaBytes ? ` / ${formatBytes(u.quotaBytes)}` : ""} · last
+            login {formatDateTime(u.lastLoginAt)}
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-1">
@@ -1320,6 +1341,27 @@ function UserCard({
             <option value="user">user</option>
             <option value="admin">admin</option>
           </select>
+        </label>
+        <label className="flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+          Quota
+          <input
+            type="number"
+            min="0"
+            value={quotaMb}
+            disabled={busy}
+            onChange={(e) => setQuotaMb(e.target.value)}
+            placeholder="MB"
+            aria-label={`Disk quota in MB for @${u.username} (blank = unlimited)`}
+            className="w-20 rounded-md border border-zinc-300 bg-transparent px-1.5 py-1 text-xs disabled:opacity-50 dark:border-zinc-700"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void saveQuota()}
+            className="rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            Save
+          </button>
         </label>
         <button
           type="button"
@@ -1430,11 +1472,218 @@ function UserCard({
   );
 }
 
+function InvitesSection() {
+  const toast = useToast();
+  const [invites, setInvites] = useState<InviteSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [role, setRole] = useState<UserRole>("user");
+  const [maxUses, setMaxUses] = useState("1");
+  const [expiresDays, setExpiresDays] = useState("7");
+  const [creating, setCreating] = useState(false);
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      const r = await api.adminListInvites();
+      setInvites(r.invites);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to load invites.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function create() {
+    const uses = Math.max(1, Math.floor(Number(maxUses) || 1));
+    const expTrimmed = expiresDays.trim();
+    const expDays = expTrimmed === "" ? null : Math.floor(Number(expTrimmed));
+    if (expTrimmed !== "" && !(expDays !== null && expDays >= 0)) {
+      toast.error("Expiry must be a number of days (blank = never).");
+      return;
+    }
+    setCreating(true);
+    try {
+      const r = await api.adminCreateInvite({
+        role,
+        maxUses: uses,
+        expiresInDays: expDays ?? undefined,
+      });
+      setRevealed(r.code);
+      toast.success("Invite code created.");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to create invite.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function revoke(id: string) {
+    setRevoking(id);
+    try {
+      await api.adminRevokeInvite(id);
+      toast.success("Invite revoked.");
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to revoke invite.");
+    } finally {
+      setRevoking(null);
+    }
+  }
+
+  return (
+    <Section title="Invite codes">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+            Role
+          </span>
+          <select
+            value={role}
+            onChange={(e) => setRole(e.target.value as UserRole)}
+            className={`${inputCls} min-h-[44px] w-28`}
+          >
+            <option value="user">user</option>
+            <option value="admin">admin</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+            Max uses
+          </span>
+          <input
+            type="number"
+            min="1"
+            value={maxUses}
+            onChange={(e) => setMaxUses(e.target.value)}
+            className={`${inputCls} min-h-[44px] w-24`}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+            Expires in days <span className="font-normal">(blank = never)</span>
+          </span>
+          <input
+            type="number"
+            min="0"
+            value={expiresDays}
+            onChange={(e) => setExpiresDays(e.target.value)}
+            placeholder="never"
+            className={`${inputCls} min-h-[44px] w-32`}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => void create()}
+          disabled={creating}
+          className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+        >
+          {creating && <Loader2 size={15} className="animate-spin" />}
+          Create invite
+        </button>
+      </div>
+      {revealed && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2.5 dark:border-emerald-800 dark:bg-emerald-950/50">
+          <p className="min-w-0 flex-1 font-mono text-sm font-semibold break-all text-emerald-900 dark:text-emerald-200">
+            {revealed}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(revealed)
+                .then(() => toast.success("Invite code copied."))
+                .catch(() =>
+                  toast.error("Copy failed — select the code manually."),
+                );
+            }}
+            className="flex min-h-[36px] items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            <Copy size={13} /> Copy
+          </button>
+          <button
+            type="button"
+            onClick={() => setRevealed(null)}
+            className="min-h-[36px] rounded-md px-2.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {loading ? (
+        <p className="flex items-center gap-2 py-2 text-xs text-zinc-500">
+          <Loader2 size={14} className="animate-spin" /> Loading invites…
+        </p>
+      ) : invites.length === 0 ? (
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          No invite codes yet.
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {invites.map((inv) => {
+            const revoked = inv.revokedAt !== null;
+            const expired =
+              !revoked &&
+              inv.expiresAt !== null &&
+              new Date(inv.expiresAt).getTime() < Date.now();
+            return (
+              <li
+                key={inv.id}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800"
+              >
+                <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-100">
+                  {inv.codePrefix}…
+                </span>
+                <RoleBadge role={inv.role} />
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  {inv.uses}/{inv.maxUses} uses
+                </span>
+                <span
+                  className={
+                    revoked || expired
+                      ? "font-medium text-red-600 dark:text-red-400"
+                      : "text-zinc-500 dark:text-zinc-400"
+                  }
+                >
+                  {revoked
+                    ? "revoked"
+                    : inv.expiresAt
+                      ? `expires ${formatDateTime(inv.expiresAt)}`
+                      : "never expires"}
+                </span>
+                {!revoked && (
+                  <button
+                    type="button"
+                    disabled={revoking === inv.id}
+                    onClick={() => void revoke(inv.id)}
+                    className="ml-auto flex min-h-[36px] items-center gap-1 rounded-md border border-red-200 px-2.5 font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    {revoking === inv.id && (
+                      <Loader2 size={12} className="animate-spin" />
+                    )}
+                    Revoke
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
 function UsersSection({ auth }: { auth: AuthedMultiUser }) {
   const toast = useToast();
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [allowDefault, setAllowDefault] = useState(false);
+  const [sharedCache, setSharedCache] = useState(false);
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
@@ -1442,6 +1691,7 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
   const [nuDisplay, setNuDisplay] = useState("");
   const [nuRole, setNuRole] = useState<UserRole>("user");
   const [nuPassword, setNuPassword] = useState("");
+  const [nuQuotaMb, setNuQuotaMb] = useState("");
   const [nuAllowKey, setNuAllowKey] = useState(false);
   const [nuBusy, setNuBusy] = useState(false);
   const [allowInit, setAllowInit] = useState(false);
@@ -1452,6 +1702,7 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
       setUsers(r.users);
       setRegistrationOpen(r.registrationOpen);
       setAllowDefault(r.allowServerGeminiKeyDefault);
+      setSharedCache(r.sharedAudioCache ?? false);
       setServerKeyConfigured(r.serverKeyConfigured);
       if (!allowInit) {
         setNuAllowKey(r.allowServerGeminiKeyDefault);
@@ -1471,11 +1722,13 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
   async function savePolicy(patch: {
     registrationOpen?: boolean;
     allowServerGeminiKeyDefault?: boolean;
+    sharedAudioCache?: boolean;
   }) {
     try {
       const r = await api.adminUpdateAuthSettings(patch);
       setRegistrationOpen(r.registrationOpen);
       setAllowDefault(r.allowServerGeminiKeyDefault);
+      if (r.sharedAudioCache !== undefined) setSharedCache(r.sharedAudioCache);
       toast.success("Server policy saved.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to save policy.");
@@ -1501,6 +1754,12 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
       toast.error("Password must be at least 8 characters.");
       return;
     }
+    const quotaTrimmed = nuQuotaMb.trim();
+    const quotaMb = quotaTrimmed === "" ? NaN : Number(quotaTrimmed);
+    if (quotaTrimmed !== "" && !(quotaMb >= 0)) {
+      toast.error("Quota must be a number of MB (blank = unlimited).");
+      return;
+    }
     setNuBusy(true);
     try {
       await api.adminCreateUser({
@@ -1509,6 +1768,10 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
         password: nuPassword,
         role: nuRole,
         allowServerGeminiKey: nuAllowKey,
+        quotaBytes:
+          quotaTrimmed === "" || quotaMb === 0
+            ? null
+            : Math.round(quotaMb * 1024 * 1024),
       });
       toast.success(`Created @${name}.`);
       setShowNew(false);
@@ -1516,6 +1779,7 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
       setNuDisplay("");
       setNuRole("user");
       setNuPassword("");
+      setNuQuotaMb("");
       await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to create user.");
@@ -1569,6 +1833,23 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
             >
               {serverKeyConfigured ? "set" : "not set"}
             </span>
+          </p>
+        </div>
+        <div className="rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={sharedCache}
+              onChange={(e) =>
+                void savePolicy({ sharedAudioCache: e.target.checked })
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+            <span className="font-medium">Shared deduplicated audio cache</span>
+          </label>
+          <p className="mt-1 pl-6 text-xs text-zinc-500 dark:text-zinc-400">
+            Deduplicate synthesized TTS WAV files across users on disk while
+            keeping each user&apos;s library private.
           </p>
         </div>
       </Section>
@@ -1626,6 +1907,21 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
                   <option value="user">user</option>
                   <option value="admin">admin</option>
                 </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                  Quota (MB) <span className="font-normal">(optional, blank = unlimited)</span>
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  value={nuQuotaMb}
+                  onChange={(e) => setNuQuotaMb(e.target.value)}
+                  placeholder="e.g. 500"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={inputCls}
+                />
               </label>
               <div>
                 <span className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300">
@@ -1705,6 +2001,8 @@ function UsersSection({ auth }: { auth: AuthedMultiUser }) {
           </p>
         )}
       </Section>
+
+      <InvitesSection />
     </div>
   );
 }

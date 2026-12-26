@@ -21,6 +21,7 @@ import type {
   GlobalSearchHit,
   Highlight,
   HighlightColor,
+  InviteSummary,
   ModelsResponse,
   OcrResult,
   PodcastEpisode,
@@ -35,6 +36,8 @@ import type {
   ReadingSessionInput,
   ReadingStats,
   RemoteLibraryDto,
+  SharedDocumentSummary,
+  SharedWithTarget,
   SyncDownloadResult,
   SyncRemoveResult,
   SyncStatusDto,
@@ -413,7 +416,7 @@ export const api = {
       "POST",
       typeof input === "string" ? { key: input } : input,
     ),
-  authRegister: (input: { username: string; displayName?: string; password: string }) =>
+  authRegister: (input: { username: string; displayName?: string; password: string; inviteCode?: string }) =>
     send<{ ok: boolean; user: PublicUser }>("/api/auth/register", "POST", input),
   authLogout: () => send<{ ok: boolean }>("/api/auth/logout", "POST"),
 
@@ -448,6 +451,7 @@ export const api = {
       users: AdminUserSummary[];
       registrationOpen: boolean;
       allowServerGeminiKeyDefault: boolean;
+      sharedAudioCache?: boolean;
       serverKeyConfigured: boolean;
     }>("/api/admin/users"),
   adminCreateUser: (input: {
@@ -456,6 +460,7 @@ export const api = {
     password: string;
     role?: UserRole;
     allowServerGeminiKey?: boolean;
+    quotaBytes?: number | null;
   }) => send<{ user: PublicUser }>("/api/admin/users", "POST", input),
   adminUpdateUser: (
     id: string,
@@ -464,6 +469,7 @@ export const api = {
       role?: UserRole;
       disabled?: boolean;
       allowServerGeminiKey?: boolean;
+      quotaBytes?: number | null;
     },
   ) =>
     send<{ user: PublicUser }>(
@@ -482,12 +488,58 @@ export const api = {
   adminUpdateAuthSettings: (patch: {
     registrationOpen?: boolean;
     allowServerGeminiKeyDefault?: boolean;
+    sharedAudioCache?: boolean;
   }) =>
-    send<{ registrationOpen: boolean; allowServerGeminiKeyDefault: boolean }>(
-      "/api/admin/auth-settings",
-      "PATCH",
-      patch,
-    ),
+    send<{
+      registrationOpen: boolean;
+      allowServerGeminiKeyDefault: boolean;
+      sharedAudioCache?: boolean;
+    }>("/api/admin/auth-settings", "PATCH", patch),
+  adminListInvites: () =>
+    get<{ invites: InviteSummary[] }>("/api/admin/invites"),
+  adminCreateInvite: (input: { role?: UserRole; maxUses?: number; expiresInDays?: number | null }) =>
+    send<{ invite: InviteSummary; code: string }>("/api/admin/invites", "POST", input),
+  adminRevokeInvite: (id: string) =>
+    send<{ ok: boolean }>(`/api/admin/invites/${encodeURIComponent(id)}`, "DELETE"),
+  listDocumentShares: (id: string) =>
+    get<{ shares: SharedWithTarget[] }>(`/api/documents/${encodeURIComponent(id)}/shares`),
+  shareDocument: (id: string, target: string) =>
+    send<{ share: SharedWithTarget }>(`/api/documents/${encodeURIComponent(id)}/shares`, "POST", { target }),
+  unshareDocument: (id: string, shareId: string) =>
+    send<{ ok: boolean }>(`/api/documents/${encodeURIComponent(id)}/shares?shareId=${encodeURIComponent(shareId)}`, "DELETE"),
+  listSharedWithMe: () => get<{ shares: SharedDocumentSummary[] }>("/api/shared"),
+  getSharedDocument: (shareId: string) =>
+    get<{ share: SharedDocumentSummary; document: DocumentDetail }>(`/api/shared/${encodeURIComponent(shareId)}`),
+  copySharedDocument: (shareId: string) =>
+    send<{ document: DocumentSummary }>(`/api/shared/${encodeURIComponent(shareId)}`, "POST"),
+  combineAudiobooks: async (input: {
+    docIds: string[];
+    title?: string;
+    author?: string | null;
+    voice?: string;
+    style?: string;
+    format?: AudiobookExportFormat;
+  }): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/api/audiobook/combine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      let message = `Combine failed (HTTP ${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body?.error) message = body.error;
+      } catch {
+        // keep default
+      }
+      throw new ApiError(message, res.status);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^";]+)"?/.exec(disposition);
+    return { blob, filename: (match?.[1] ?? "combined-audiobook").trim() || "combined-audiobook" };
+  },
 };
 
 export function formatBytes(bytes: number): string {

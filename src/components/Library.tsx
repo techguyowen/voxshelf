@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   BookOpen,
+  ChevronDown,
   Download,
   FileText,
   Folder as FolderIcon,
@@ -25,10 +26,12 @@ import {
   ScanLine,
   Search,
   Settings,
+  Share2,
   Smartphone,
   Sparkles,
   StickyNote,
   Trash2,
+  Users,
   X,
   Zap,
 } from "lucide-react";
@@ -43,7 +46,13 @@ import {
 } from "@/lib/offlineStore";
 import { enqueueDocument, enqueueMultiple, getQueueState, subscribeQueue } from "@/lib/queue";
 import { estimateSecondsLeft, formatDuration } from "@/lib/readingTime";
-import type { DocumentSummary, Folder, SourceType } from "@/lib/types";
+import type {
+  DocumentSummary,
+  Folder,
+  SharedDocumentSummary,
+  SharedWithTarget,
+  SourceType,
+} from "@/lib/types";
 import { getUserItem, setUserItem } from "@/lib/userStorage";
 import { useUI } from "./AppShell";
 import { BatchAudiobookModal } from "./BatchAudiobookModal";
@@ -139,8 +148,143 @@ function timeAgo(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
+function ShareModal({
+  doc,
+  onClose,
+}: {
+  doc: DocumentSummary;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [shares, setShares] = useState<SharedWithTarget[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.listDocumentShares(doc.id);
+      setShares(r.shares);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to load shares.");
+    } finally {
+      setLoading(false);
+    }
+  }, [doc.id, toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function shareAs(username: string) {
+    const name = username.trim();
+    if (!name) {
+      toast.error("Enter a username or use * for everyone.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.shareDocument(doc.id, name);
+      toast.success(
+        name === "*" ? "Shared with everyone on this server." : `Shared with @${name}.`,
+      );
+      setTarget("");
+      setLoading(true);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Share failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unshare(shareId: string) {
+    setBusy(true);
+    try {
+      await api.unshareDocument(doc.id, shareId);
+      toast.success("Share removed.");
+      setShares((list) => list.filter((s) => s.id !== shareId));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Unshare failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`Share "${doc.title}"`} onClose={onClose}>
+      <div className="space-y-4">
+        <div className="flex gap-2">
+          <input
+            autoFocus
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void shareAs(target);
+            }}
+            placeholder="Username (or * for everyone)"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="Username to share with"
+            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
+          />
+          <button
+            type="button"
+            onClick={() => void shareAs(target)}
+            disabled={busy || !target.trim()}
+            className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+          >
+            Share
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => void shareAs("*")}
+          disabled={busy}
+          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+        >
+          <Users size={15} /> Share with everyone on this server
+        </button>
+        {loading ? (
+          <p className="flex items-center gap-2 py-2 text-sm text-zinc-500">
+            <Loader2 size={15} className="animate-spin" /> Loading shares…
+          </p>
+        ) : shares.length === 0 ? (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+            Not shared with anyone yet.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {shares.map((s) => (
+              <li
+                key={s.id}
+                className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800"
+              >
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {s.sharedWithDisplayName || s.sharedWithUsername}
+                  <span className="ml-1 font-normal text-zinc-500">
+                    @{s.sharedWithUsername}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void unshare(s.id)}
+                  disabled={busy}
+                  className="shrink-0 rounded-md border border-zinc-300 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-zinc-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  Unshare
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export function Library() {
-  const { openImport, openSettings, openStats, openTutorial, settingsRev } = useUI();
+  const { openImport, openSettings, openStats, openTutorial, settingsRev, auth } = useUI();
   const toast = useToast();
   const router = useRouter();
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
@@ -198,6 +342,15 @@ export function Library() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchStudioOpen, setBatchStudioOpen] = useState(false);
+  const multiUser = auth.mode === "multi-user" && auth.state === "authenticated";
+  const [shared, setShared] = useState<SharedDocumentSummary[]>([]);
+  const [sharedLoading, setSharedLoading] = useState(false);
+  const [sharedOpen, setSharedOpen] = useState(true);
+  const [shareDoc, setShareDoc] = useState<DocumentSummary | null>(null);
+  const [previewShare, setPreviewShare] = useState<SharedDocumentSummary | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
   const [queuedIds, setQueuedIds] = useState<Set<string>>(() =>
     typeof window === "undefined"
       ? new Set()
@@ -360,19 +513,40 @@ export function Library() {
     }
   }, [debouncedQ, tag, sort, showArchived, folder]);
 
+  const refreshShared = useCallback(async () => {
+    if (!multiUser) {
+      setShared([]);
+      return;
+    }
+    setSharedLoading(true);
+    try {
+      const res = await api.listSharedWithMe();
+      setShared(res.shares);
+    } catch {
+      // Non-fatal: shared section stays empty.
+    } finally {
+      setSharedLoading(false);
+    }
+  }, [multiUser]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    void refreshShared();
+  }, [refreshShared]);
 
   useEffect(() => {
     // Sync downloads/removals land while Settings is open above us.
     const onChanged = () => {
       void refresh();
       void refreshFolders();
+      void refreshShared();
     };
     window.addEventListener("voxshelf:library-changed", onChanged);
     return () => window.removeEventListener("voxshelf:library-changed", onChanged);
-  }, [refresh, refreshFolders]);
+  }, [refresh, refreshFolders, refreshShared]);
 
   useEffect(() => {
     void refreshFolders();
@@ -729,6 +903,34 @@ export function Library() {
     if (next.length === 0) return;
     enqueueMultiple(next.map(toQueueItem));
     router.push(`/reader/${next[0].id}?autoplay=1`);
+  }
+
+  async function openSharedPreview(share: SharedDocumentSummary) {
+    setPreviewShare(share);
+    setPreviewText(null);
+    setPreviewLoading(true);
+    try {
+      const res = await api.getSharedDocument(share.id);
+      setPreviewText(res.document.sentences.map((s) => s.text).join("\n\n"));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not load preview.");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function copySharedToLibrary(share: SharedDocumentSummary) {
+    if (copyingId) return;
+    setCopyingId(share.id);
+    try {
+      const res = await api.copySharedDocument(share.id);
+      toast.success(`Copied "${res.document.title}" to your library.`);
+      await refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Copy failed.");
+    } finally {
+      setCopyingId(null);
+    }
   }
 
   async function exportDoc(doc: DocumentSummary, format: "txt" | "md") {
@@ -1478,6 +1680,20 @@ export function Library() {
                           <Zap size={15} className="text-amber-600 dark:text-amber-400" />
                           Pre-render audio
                         </button>
+                        {multiUser && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              setShareDoc(doc);
+                            }}
+                            className="flex min-h-[44px] w-full items-center gap-2 px-3 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          >
+                            <Share2 size={15} />
+                            Share
+                          </button>
+                        )}
                         <button
                           type="button"
                           role="menuitem"
@@ -1522,6 +1738,75 @@ export function Library() {
             );
           })}
         </div>
+      )}
+
+      {multiUser && (
+        <section aria-label="Shared with me" className="mt-8">
+          <button
+            type="button"
+            onClick={() => setSharedOpen((v) => !v)}
+            aria-expanded={sharedOpen}
+            className="flex min-h-[44px] items-center gap-2 text-base font-bold tracking-tight"
+          >
+            <Users size={17} />
+            Shared with me
+            <span className="rounded-full bg-zinc-200 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+              {shared.length}
+            </span>
+            <ChevronDown
+              size={16}
+              className={`text-zinc-400 transition-transform ${sharedOpen ? "rotate-180" : ""}`}
+            />
+          </button>
+          {sharedOpen &&
+            (sharedLoading ? (
+              <p className="flex items-center gap-2 py-4 text-sm text-zinc-500">
+                <Loader2 size={15} className="animate-spin" /> Loading shared
+                documents…
+              </p>
+            ) : shared.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-zinc-300 px-4 py-6 text-center text-sm text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                Nothing has been shared with you yet.
+              </p>
+            ) : (
+              <ul className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {shared.map((share) => (
+                  <li
+                    key={share.id}
+                    className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+                  >
+                    <p className="truncate text-[15px] font-semibold" title={share.title}>
+                      {share.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+                      @{share.ownerUsername} ·{" "}
+                      {share.wordCount.toLocaleString()} words
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void openSharedPreview(share)}
+                        className="flex min-h-[44px] items-center rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copySharedToLibrary(share)}
+                        disabled={copyingId === share.id}
+                        className="flex min-h-[44px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+                      >
+                        {copyingId === share.id && (
+                          <Loader2 size={13} className="animate-spin" />
+                        )}
+                        Copy to library
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ))}
+        </section>
       )}
 
       <footer className="mt-12 flex flex-col items-center justify-between gap-3 border-t border-zinc-200 pt-6 pb-12 text-xs text-zinc-500 sm:flex-row dark:border-zinc-800 dark:text-zinc-400">
@@ -1667,6 +1952,51 @@ export function Library() {
             void refresh();
           }}
         />
+      )}
+
+      {shareDoc && (
+        <ShareModal doc={shareDoc} onClose={() => setShareDoc(null)} />
+      )}
+
+      {previewShare && (
+        <Modal
+          title={previewShare.title}
+          onClose={() => {
+            setPreviewShare(null);
+            setPreviewText(null);
+          }}
+        >
+          <p className="mb-3 text-xs text-zinc-500 dark:text-zinc-400">
+            Shared by @{previewShare.ownerUsername} ·{" "}
+            {previewShare.wordCount.toLocaleString()} words · read-only preview
+          </p>
+          {previewLoading ? (
+            <p className="flex items-center gap-2 py-6 text-sm text-zinc-500">
+              <Loader2 size={15} className="animate-spin" /> Loading preview…
+            </p>
+          ) : previewText ? (
+            <div className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">
+              {previewText}
+            </div>
+          ) : (
+            <p className="py-6 text-center text-sm text-zinc-500">
+              Could not load preview.
+            </p>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void copySharedToLibrary(previewShare)}
+              disabled={copyingId === previewShare.id}
+              className="flex min-h-[44px] items-center gap-1 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-zinc-950 dark:hover:bg-emerald-400"
+            >
+              {copyingId === previewShare.id && (
+                <Loader2 size={14} className="animate-spin" />
+              )}
+              Copy to library
+            </button>
+          </div>
+        </Modal>
       )}
 
       {batchStudioOpen && (

@@ -161,7 +161,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-20 z-[100] flex flex-col items-center gap-2 px-4 sm:bottom-10"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-[100] flex flex-col items-center gap-2 px-4 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:w-full sm:max-w-sm sm:items-end sm:px-0"
       >
         {items.map((t) => (
           <ToastRow key={t.id} item={t} onDismiss={dismiss} />
